@@ -49,6 +49,80 @@ LocalPlayer.Idled:Connect(function()
     end)
 end)
 
+local function getCharacterParts()
+    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    local hrp = char:WaitForChild("HumanoidRootPart")
+    local hum = char:WaitForChild("Humanoid")
+    return char, hrp, hum
+end
+
+local function hasClaimedHive()
+    local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
+    if spawnPos and spawnPos:IsA("CFrameValue") then
+        return spawnPos.Value.Magnitude > 1
+    end
+    local honeycombs = workspace:FindFirstChild("Honeycombs")
+    if honeycombs then
+        for _, hive in ipairs(honeycombs:GetChildren()) do
+            local owner = hive:FindFirstChild("Owner")
+            if owner and owner.Value == LocalPlayer then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function getHiveTargetCFrame(hive)
+    local pad = hive:FindFirstChild("ClaimPad") or hive:FindFirstChild("Pad") or hive:FindFirstChild("TouchPart")
+    if pad and pad:IsA("BasePart") then
+        return pad.CFrame * CFrame.new(0, 3, 0)
+    end
+    local pivot = hive:GetPivot()
+    return pivot * CFrame.new(0, 3, 12)
+end
+
+local function claimHive()
+    if hasClaimedHive() then
+        return true
+    end
+
+    local honeycombs = workspace:FindFirstChild("Honeycombs")
+    if not honeycombs then
+        return false
+    end
+
+    for _, hive in ipairs(honeycombs:GetChildren()) do
+        local owner = hive:FindFirstChild("Owner")
+        local isUnclaimed = (owner == nil) or (owner.Value == nil) or (tostring(owner.Value) == "")
+
+        if isUnclaimed then
+            pcall(function()
+                local _, hrp = getCharacterParts()
+                hrp.CFrame = getHiveTargetCFrame(hive)
+                task.wait(0.4)
+
+                local events = ReplicatedStorage:FindFirstChild("Events")
+                local claimEvent = events and (events:FindFirstChild("ClaimHive") or events:FindFirstChild("PlayerHiveCommand"))
+                if claimEvent and claimEvent:IsA("RemoteEvent") then
+                    if claimEvent.Name == "ClaimHive" then
+                        claimEvent:FireServer(hive)
+                    else
+                        claimEvent:FireServer("ClaimHive", hive)
+                    end
+                end
+            end)
+
+            task.wait(0.8)
+            if hasClaimedHive() then
+                return true
+            end
+        end
+    end
+
+    return hasClaimedHive()
+end
+
 local function queueNextServerRun()
     local queueFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
         or (type(queueonteleport) == "function" and queueonteleport)
@@ -103,6 +177,8 @@ local function createMenu()
         oldGui:Destroy()
     end
 
+    local fullHeight = 255
+
     local screenGui = Instance.new("ScreenGui")
     screenGui.Name = "BSS_Helper_Menu"
     screenGui.ResetOnSpawn = false
@@ -112,7 +188,7 @@ local function createMenu()
 
     local mainFrame = Instance.new("Frame")
     mainFrame.Name = "MainFrame"
-    mainFrame.Size = UDim2.new(0, 230, 0, 255)
+    mainFrame.Size = UDim2.new(0, 230, 0, fullHeight)
     mainFrame.Position = UDim2.new(0, 20, 0.3, 0)
     mainFrame.BackgroundColor3 = Color3.fromRGB(28, 30, 38)
     mainFrame.BorderSizePixel = 0
@@ -175,7 +251,7 @@ local function createMenu()
     toggleBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
         listContainer.Visible = not minimized
-        mainFrame.Size = minimized and UDim2.new(0, 230, 0, 36) or UDim2.new(0, 230, 0, 255)
+        mainFrame.Size = minimized and UDim2.new(0, 230, 0, 36) or UDim2.new(0, 230, 0, fullHeight)
         toggleBtn.Text = minimized and "+" or "-"
     end)
 
@@ -215,13 +291,6 @@ local function createMenu()
 end
 
 createMenu()
-
-local function getCharacterParts()
-    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-    local hrp = char:WaitForChild("HumanoidRootPart")
-    local hum = char:WaitForChild("Humanoid")
-    return char, hrp, hum
-end
 
 local function isTargetToken(tokenPart)
     if not env.UseTokenFilter then
@@ -275,6 +344,22 @@ local function serverHop()
     TeleportService:Teleport(PlaceId, LocalPlayer)
 end
 
+-- Tự động claim tổ ngay khi load script (và thử lại nếu map tải chậm)
+task.spawn(function()
+    if not game:IsLoaded() then
+        game.Loaded:Wait()
+    end
+    getCharacterParts()
+    task.wait(2)
+
+    for _ = 1, 5 do
+        if claimHive() then
+            break
+        end
+        task.wait(2)
+    end
+end)
+
 -- 1. Auto Dig
 task.spawn(function()
     while task.wait(0.12) do
@@ -319,6 +404,10 @@ task.spawn(function()
     while task.wait(1) do
         if env.AutoConvert then
             pcall(function()
+                if not hasClaimedHive() then
+                    claimHive()
+                end
+
                 local coreStats = LocalPlayer:FindFirstChild("CoreStats")
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
                 local capacity = coreStats and coreStats:FindFirstChild("Capacity")
@@ -328,7 +417,7 @@ task.spawn(function()
 
                     local _, hrp = getCharacterParts()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-                    if spawnPos and spawnPos.Value then
+                    if spawnPos and spawnPos.Value and spawnPos.Value.Magnitude > 1 then
                         hrp.CFrame = spawnPos.Value * CFrame.new(0, 3, 0)
                         task.wait(1)
                         pcall(function()
@@ -358,6 +447,10 @@ task.spawn(function()
 
     while true do
         if env.AutoSproutHop then
+            if not hasClaimedHive() then
+                claimHive()
+            end
+
             local sprout = findActiveSprout()
             if sprout then
                 pcall(function()
