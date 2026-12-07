@@ -31,6 +31,7 @@ env.FPSBoost = true
 env.__BSS_SPROUT_MODE = false
 env.__BSS_CONVERTING = false
 env.__BSS_HOPPING = false
+env.__BSS_SPROUT_SPOTTED = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 
@@ -430,9 +431,8 @@ local function claimHive()
 
                 local _, hrp, hum = getChar()
                 if hrp and hum then
-                    -- Tween tới ô claim hive
                     tweenToCFrame(hrp, hum, targetCf, 95)
-                    task.wait(0.2)
+                    task.wait(0.15)
 
                     local _, curHrp, curHum = getChar()
                     if curHrp and curHum then
@@ -442,11 +442,11 @@ local function claimHive()
                         curHrp.AssemblyAngularVelocity = Vector3.zero
                         stopWalk(curHum, curHrp)
                     end
-                    task.wait(0.3)
+                    task.wait(0.25)
                 end
 
                 fireClaimHiveRemote(hive)
-                task.wait(0.75)
+                task.wait(0.65)
 
                 if hasClaimedHive() then
                     print("[BSS] Đã claim hive:", tostring(hive.Name))
@@ -468,7 +468,7 @@ local function ensureClaimedHiveBeforeMove()
         if claimHive() then
             return true
         end
-        task.wait(1)
+        task.wait(0.8)
     end
     return hasClaimedHive()
 end
@@ -505,12 +505,12 @@ local function queueNextServerRun()
             end
             local Players = game:GetService("Players")
             while not Players.LocalPlayer do
-                task.wait(0.25)
+                task.wait(0.2)
             end
             while not Players.LocalPlayer.Character do
-                task.wait(0.25)
+                task.wait(0.2)
             end
-            task.wait(2.5)
+            task.wait(1.8)
 
             local g = (type(getgenv) == "function" and getgenv()) or _G
             g.AutoDig = %s
@@ -745,7 +745,7 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (Tween Hive & Sprout -> Chạy bộ Farm & Loot Token).")
+print("[BSS] Script đã khởi chạy thành công (Nhận diện Sprout tức thì -> Tween Hive & Sprout -> Chạy bộ Farm & Loot Token).")
 
 -- Chỉ nhận token cần thiết trong TargetTokens (bỏ qua Honey Token và token rác)
 local function isTargetToken(tokenPart)
@@ -763,34 +763,27 @@ local function isTargetToken(tokenPart)
     return false
 end
 
+local function isValidSproutInstance(sprout)
+    if not sprout or not sprout.Parent then return false end
+    if sprout:IsA("Model") or sprout:IsA("BasePart") then
+        local ok, pos = pcall(function()
+            return sprout:GetPivot().Position
+        end)
+        return ok and typeof(pos) == "Vector3" and pos.Magnitude > 5
+    end
+    return false
+end
+
 local function findActiveSprout()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
     if not sproutsFolder then return nil end
 
     for _, sprout in ipairs(sproutsFolder:GetChildren()) do
-        if sprout:IsA("Model") or sprout:IsA("BasePart") then
-            local ok, pos = pcall(function()
-                return sprout:GetPivot().Position
-            end)
-            if ok and typeof(pos) == "Vector3" and pos.Magnitude > 5 then
-                return sprout
-            end
+        if isValidSproutInstance(sprout) then
+            return sprout
         end
     end
     return nil
-end
-
-local function waitForSproutInCurrentServer(maxWaitSec)
-    local deadline = os.clock() + (maxWaitSec or 3.5)
-    while os.clock() < deadline do
-        if not isActive() then return nil end
-        local sp = findActiveSprout()
-        if sp then
-            return sp
-        end
-        task.wait(0.35)
-    end
-    return findActiveSprout()
 end
 
 local function findNearestSproutToken(sproutCenterPos, maxRadius)
@@ -873,49 +866,84 @@ local function fetchCandidateServers()
 end
 
 local function serverHop()
-    if env.__BSS_HOPPING then return end
+    if env.__BSS_HOPPING or env.__BSS_SPROUT_SPOTTED or findActiveSprout() then
+        env.__BSS_HOPPING = false
+        return
+    end
+
     env.__BSS_HOPPING = true
     env.__BSS_SPROUT_MODE = false
-    print("[BSS] Chưa có sprout -> đang hop tìm server có sprout...")
     queueNextServerRun()
 
     local candidates = fetchCandidateServers()
     for _, srv in ipairs(candidates) do
-        if not isActive() or not env.AutoSproutHop then
+        if not isActive() or not env.AutoSproutHop or env.__BSS_SPROUT_SPOTTED or findActiveSprout() then
             env.__BSS_HOPPING = false
             return
         end
 
         teleportFailedFlag = false
-        print(string.format("[BSS] Vào server %s (%s/%s)...", tostring(srv.id), tostring(srv.playing), tostring(srv.maxPlayers)))
-
         pcall(function()
             TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
         end)
 
         local waited = 0
-        while waited < 4 do
+        while waited < 3.2 do
             if teleportFailedFlag then
                 env.__BSS_FAILED_SERVERS[srv.id] = true
                 break
             end
-            task.wait(0.25)
-            waited += 0.25
+            if env.__BSS_SPROUT_SPOTTED or findActiveSprout() then
+                env.__BSS_HOPPING = false
+                return
+            end
+            task.wait(0.15)
+            waited += 0.15
         end
 
         if not teleportFailedFlag then
-            task.wait(4)
+            task.wait(2.5)
             env.__BSS_HOPPING = false
             return
         end
     end
 
-    pcall(function()
-        TeleportService:Teleport(PlaceId, LocalPlayer)
-    end)
-    task.wait(5)
+    if not env.__BSS_SPROUT_SPOTTED and not findActiveSprout() then
+        pcall(function()
+            TeleportService:Teleport(PlaceId, LocalPlayer)
+        end)
+        task.wait(4)
+    end
     env.__BSS_HOPPING = false
 end
+
+-- Lắng nghe sprout xuất hiện tức thì trong workspace.Sprouts
+local function bindSproutListener()
+    local sproutsFolder = workspace:FindFirstChild("Sprouts")
+    if sproutsFolder then
+        if findActiveSprout() then
+            env.__BSS_SPROUT_SPOTTED = true
+            env.__BSS_HOPPING = false
+        end
+        sproutsFolder.ChildAdded:Connect(function(child)
+            if not isActive() then return end
+            task.wait(0.05)
+            if isValidSproutInstance(child) or findActiveSprout() then
+                env.__BSS_SPROUT_SPOTTED = true
+                env.__BSS_HOPPING = false
+                print("[BSS] Phát hiện Sprout tức thì -> dừng hop & xử lý ngay!")
+            end
+        end)
+    end
+end
+
+bindSproutListener()
+workspace.ChildAdded:Connect(function(child)
+    if not isActive() then return end
+    if child.Name == "Sprouts" then
+        bindSproutListener()
+    end
+end)
 
 -- Duy trì WalkSpeed liên tục theo env.WalkSpeed
 task.spawn(function()
@@ -983,12 +1011,12 @@ task.spawn(function()
     end
 end)
 
--- 3. Luồng chính: Tìm server có sprout -> Tween claim hive -> Tween tới sprout -> Chạy bộ farm & loot token cần thiết -> Hết thì hop tiếp
+-- 3. Luồng chính: Nhận diện Sprout tức thì -> Tween claim hive -> Tween tới sprout -> Chạy bộ farm & loot token cần thiết
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
-    task.wait(2)
+    task.wait(1.2)
 
     local farmOffsets = {
         Vector3.new(6, 0, 6),
@@ -1000,19 +1028,39 @@ task.spawn(function()
     while true do
         if not isActive() then break end
 
-        if env.AutoSproutHop and not env.__BSS_CONVERTING and not env.__BSS_HOPPING then
-            local sprout = waitForSproutInCurrentServer(3.5)
+        if env.AutoSproutHop and not env.__BSS_CONVERTING then
+            local sprout = findActiveSprout()
+            if sprout then
+                env.__BSS_SPROUT_SPOTTED = true
+                env.__BSS_HOPPING = false
+            else
+                -- Chờ ngắn xem Sprouts load/spawn kịp không trước khi hop tiếp
+                local waitDeadline = os.clock() + 2.2
+                while os.clock() < waitDeadline do
+                    if not isActive() or not env.AutoSproutHop then break end
+                    sprout = findActiveSprout()
+                    if sprout then
+                        env.__BSS_SPROUT_SPOTTED = true
+                        env.__BSS_HOPPING = false
+                        break
+                    end
+                    task.wait(0.1)
+                end
+            end
 
             if not sprout then
-                serverHop()
-                task.wait(1.5)
+                env.__BSS_SPROUT_SPOTTED = false
+                if not env.__BSS_HOPPING then
+                    serverHop()
+                end
+                task.wait(0.5)
                 continue
             end
 
-            -- 1 & 2: Tìm thấy sprout -> tween claim hive trước
+            -- Đã nhận diện server có sprout -> Tween claim hive trước
             local claimed = ensureClaimedHiveBeforeMove()
             if not claimed then
-                task.wait(1)
+                task.wait(0.8)
                 continue
             end
 
@@ -1021,7 +1069,7 @@ task.spawn(function()
             local _, hrp, hum = getChar()
 
             if hrp and hum then
-                -- 3: Tween tới chỗ sprout
+                -- Tween tới chỗ sprout
                 tweenToCFrame(hrp, hum, CFrame.new(sproutPos + Vector3.new(0, 3, 4)), 95, function()
                     return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                 end)
@@ -1034,7 +1082,7 @@ task.spawn(function()
                     if not curHrp or not curHum then break end
 
                     local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
-                    -- 4: Chạy bộ loot token cần thiết quanh sprout
+                    -- Chạy bộ loot token cần thiết quanh sprout
                     local token = (env.AutoCollectTokens ~= false) and findNearestSproutToken(currentSproutPos, 55) or nil
 
                     if token then
@@ -1054,6 +1102,7 @@ task.spawn(function()
                         stopWalk(curHum, curHrp)
                         if os.clock() - noTokenSince >= 4 then
                             env.__BSS_SPROUT_MODE = false
+                            env.__BSS_SPROUT_SPOTTED = false
                             serverHop()
                             break
                         end
@@ -1065,6 +1114,6 @@ task.spawn(function()
             env.__BSS_SPROUT_MODE = false
         end
 
-        task.wait(0.8)
+        task.wait(0.25)
     end
 end)
