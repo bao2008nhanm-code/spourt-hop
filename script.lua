@@ -30,6 +30,7 @@ if type(env.WalkSpeed) ~= "number" then env.WalkSpeed = 90 end
 env.FPSBoost = true
 env.__BSS_SPROUT_MODE = false
 env.__BSS_CONVERTING = false
+env.__BSS_HOPPING = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 
@@ -52,50 +53,85 @@ local TargetTokens = {
     ["1952682401"] = "Ticket"
 }
 
+local function isCollectibleDescendant(obj)
+    local collectibles = workspace:FindFirstChild("Collectibles")
+    return collectibles ~= nil and obj:IsDescendantOf(collectibles)
+end
+
 local function optimizeSingleInstance(obj)
     if not isActive() then return end
     pcall(function()
+        if isCollectibleDescendant(obj) then
+            if obj:IsA("BasePart") then
+                obj.CastShadow = false
+                obj.Material = Enum.Material.SmoothPlastic
+            end
+            return
+        end
+
         if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
             obj.Enabled = false
+        elseif obj:IsA("Highlight") then
+            obj.Enabled = false
+        elseif obj:IsA("SurfaceAppearance") then
+            obj:Destroy()
         elseif obj:IsA("BasePart") then
             obj.Material = Enum.Material.SmoothPlastic
             obj.Reflectance = 0
-            if obj.Name == "Water" or obj:IsA("MeshPart") then
-                obj.CastShadow = false
+            obj.CastShadow = false
+            if obj:IsA("MeshPart") then
+                obj.TextureID = ""
             end
         elseif obj:IsA("Decal") or obj:IsA("Texture") then
-            local collectibles = workspace:FindFirstChild("Collectibles")
-            if not collectibles or not obj:IsDescendantOf(collectibles) then
-                obj.Transparency = 1
-            end
+            obj.Transparency = 1
         end
     end)
 end
 
-local function applyAlwaysOnFPSBoost()
+local function applyUltraFPSBoost()
     pcall(function()
         settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    end)
+    pcall(function()
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            terrain.Decoration = false
+            terrain.WaterWaveSize = 0
+            terrain.WaterWaveSpeed = 0
+            terrain.WaterReflectance = 0
+            terrain.WaterTransparency = 1
+        end
     end)
     pcall(function()
         Lighting.GlobalShadows = false
         Lighting.FogEnd = 9e9
         Lighting.Brightness = 1
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
         for _, obj in ipairs(Lighting:GetChildren()) do
             if obj:IsA("PostEffect") or obj:IsA("Atmosphere") then
                 obj.Enabled = false
             end
         end
     end)
-    for _, obj in ipairs(workspace:GetDescendants()) do
+
+    local descendants = workspace:GetDescendants()
+    for i, obj in ipairs(descendants) do
         if not isActive() then return end
         optimizeSingleInstance(obj)
+        if i % 350 == 0 then
+            task.wait()
+        end
     end
 end
 
-applyAlwaysOnFPSBoost()
+task.spawn(applyUltraFPSBoost)
+
 workspace.DescendantAdded:Connect(function(obj)
     if not isActive() then return end
-    optimizeSingleInstance(obj)
+    task.defer(function()
+        optimizeSingleInstance(obj)
+    end)
 end)
 
 pcall(function()
@@ -442,7 +478,7 @@ local function queueNextServerRun()
             while not Players.LocalPlayer.Character do
                 task.wait(0.25)
             end
-            task.wait(3)
+            task.wait(2.5)
 
             local g = (type(getgenv) == "function" and getgenv()) or _G
             g.AutoDig = %s
@@ -474,7 +510,6 @@ local function queueNextServerRun()
         warn("[BSS] Lỗi xếp hàng auto-execute:", err)
         return false
     end
-    print("[BSS] Đã xếp hàng tự chạy lại ở server mới.")
     return true
 end
 
@@ -682,7 +717,7 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (Walk Speed mặc định: 90).")
+print("[BSS] Script đã khởi chạy thành công (Hop tìm server có Sprout -> Claim Hive -> Tween Farm).")
 
 -- Luôn lọc chặt theo TargetTokens để bỏ qua token rác và Honey Token
 local function isTargetToken(tokenPart)
@@ -728,6 +763,19 @@ local function findActiveSprout()
     return nil
 end
 
+local function waitForSproutInCurrentServer(maxWaitSec)
+    local deadline = os.clock() + (maxWaitSec or 4)
+    while os.clock() < deadline do
+        if not isActive() then return nil end
+        local sp = findActiveSprout()
+        if sp then
+            return sp
+        end
+        task.wait(0.35)
+    end
+    return findActiveSprout()
+end
+
 local function findNearestSproutToken(sproutCenterPos, maxRadius)
     local collectibles = workspace:FindFirstChild("Collectibles")
     if not collectibles or not sproutCenterPos then return nil end
@@ -749,13 +797,13 @@ local function findNearestSproutToken(sproutCenterPos, maxRadius)
     return bestToken
 end
 
-local hoppingNow = false
 local teleportFailedFlag = false
 
 TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, message)
     if player == LocalPlayer then
         teleportFailedFlag = true
-        warn("[BSS] Teleport thất bại (có thể server full):", tostring(teleportResult), tostring(message))
+        env.__BSS_HOPPING = false
+        warn("[BSS] Teleport thất bại:", tostring(teleportResult), tostring(message))
     end
 end)
 
@@ -763,7 +811,7 @@ local function fetchCandidateServers()
     local servers = {}
     local cursor = ""
 
-    for _ = 1, 3 do
+    for _ = 1, 5 do
         local url = string.format(
             "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true%s",
             tostring(PlaceId),
@@ -808,28 +856,28 @@ local function fetchCandidateServers()
 end
 
 local function serverHop()
-    if hoppingNow then return end
-    hoppingNow = true
+    if env.__BSS_HOPPING then return end
+    env.__BSS_HOPPING = true
     env.__BSS_SPROUT_MODE = false
-    print("[BSS] Đang hop sang server mới có sprout...")
+    print("[BSS] Server hiện tại không có sprout -> đang hop tìm server có sprout...")
     queueNextServerRun()
 
     local candidates = fetchCandidateServers()
     for _, srv in ipairs(candidates) do
-        if not isActive() then
-            hoppingNow = false
+        if not isActive() or not env.AutoSproutHop then
+            env.__BSS_HOPPING = false
             return
         end
 
         teleportFailedFlag = false
-        print(string.format("[BSS] Đang thử vào server %s (%s/%s)...", tostring(srv.id), tostring(srv.playing), tostring(srv.maxPlayers)))
+        print(string.format("[BSS] Vào server %s (%s/%s)...", tostring(srv.id), tostring(srv.playing), tostring(srv.maxPlayers)))
 
         pcall(function()
             TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
         end)
 
         local waited = 0
-        while waited < 4.5 do
+        while waited < 4 do
             if teleportFailedFlag then
                 env.__BSS_FAILED_SERVERS[srv.id] = true
                 break
@@ -839,8 +887,8 @@ local function serverHop()
         end
 
         if not teleportFailedFlag then
-            task.wait(3)
-            hoppingNow = false
+            task.wait(4)
+            env.__BSS_HOPPING = false
             return
         end
     end
@@ -849,7 +897,7 @@ local function serverHop()
         TeleportService:Teleport(PlaceId, LocalPlayer)
     end)
     task.wait(5)
-    hoppingNow = false
+    env.__BSS_HOPPING = false
 end
 
 -- Duy trì WalkSpeed liên tục theo env.WalkSpeed
@@ -861,28 +909,11 @@ task.spawn(function()
     end
 end)
 
--- Khởi động: nếu bật Sprout Hop thì tìm server có sprout trước; có sprout rồi mới claim hive
-task.spawn(function()
-    if not game:IsLoaded() then
-        pcall(function() game.Loaded:Wait() end)
-    end
-    task.wait(2.5)
-
-    if env.AutoSproutHop then
-        if not findActiveSprout() then
-            serverHop()
-            return
-        end
-    end
-
-    ensureClaimedHiveBeforeMove()
-end)
-
 -- 1. Auto Dig
 task.spawn(function()
     while task.wait(0.15) do
         if not isActive() then break end
-        if env.AutoDig then
+        if env.AutoDig and not env.__BSS_HOPPING then
             pcall(function()
                 local char = LocalPlayer.Character
                 local tool = char and char:FindFirstChildOfClass("Tool")
@@ -899,7 +930,7 @@ end)
 task.spawn(function()
     while task.wait(1) do
         if not isActive() then break end
-        if env.AutoConvert then
+        if env.AutoConvert and not env.__BSS_HOPPING then
             pcall(function()
                 local coreStats = LocalPlayer:FindFirstChild("CoreStats")
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
@@ -935,12 +966,12 @@ task.spawn(function()
     end
 end)
 
--- 3. Sprout Hop: Có sprout -> claim hive xong mới tween tới sprout -> tween farm & nhặt token mục tiêu -> hết thì hop server mới
+-- 3. Luồng chính: Chắc chắn ở server có Sprout -> Claim Hive -> Tween Farm & Nhặt Token Mục Tiêu -> Hết Sprout thì Hop tiếp
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
-    task.wait(3)
+    task.wait(2)
 
     local farmOffsets = {
         Vector3.new(6, 0, 6),
@@ -951,73 +982,79 @@ task.spawn(function()
 
     while true do
         if not isActive() then break end
-        if env.AutoSproutHop and not env.__BSS_CONVERTING then
-            local sprout = findActiveSprout()
-            if sprout then
-                local claimed = ensureClaimedHiveBeforeMove()
-                if not claimed then
-                    task.wait(1.5)
-                    continue
-                end
 
-                env.__BSS_SPROUT_MODE = true
-                local sproutPos = sprout:GetPivot().Position
-                local _, hrp, hum = getChar()
+        if env.AutoSproutHop and not env.__BSS_CONVERTING and not env.__BSS_HOPPING then
+            local sprout = waitForSproutInCurrentServer(3.5)
 
-                if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
-                    local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
-                    tweenToCFrame(hrp, hum, approachCFrame, 95, function()
+            if not sprout then
+                serverHop()
+                task.wait(1.5)
+                continue
+            end
+
+            -- Đã xác nhận có sprout trong server -> claim hive trước rồi mới di chuyển tới sprout
+            local claimed = ensureClaimedHiveBeforeMove()
+            if not claimed then
+                task.wait(1)
+                continue
+            end
+
+            env.__BSS_SPROUT_MODE = true
+            local sproutPos = sprout:GetPivot().Position
+            local _, hrp, hum = getChar()
+
+            if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
+                local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
+                tweenToCFrame(hrp, hum, approachCFrame, 95, function()
+                    return (not env.AutoSproutHop) or env.__BSS_CONVERTING
+                end)
+
+                local _, hrpDown, humDown = getChar()
+                if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
+                    local groundY = getGroundY(sproutPos)
+                    tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 90, function()
                         return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                     end)
+                end
 
-                    local _, hrpDown, humDown = getChar()
-                    if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
-                        local groundY = getGroundY(sproutPos)
-                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 90, function()
-                            return (not env.AutoSproutHop) or env.__BSS_CONVERTING
-                        end)
-                    end
+                local noTokenSince = os.clock()
+                local farmStep = 1
+                while isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING do
+                    local _, curHrp, curHum = getChar()
+                    if not curHrp or not curHum then break end
 
-                    local noTokenSince = os.clock()
-                    local farmStep = 1
-                    while isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING do
-                        local _, curHrp, curHum = getChar()
-                        if not curHrp or not curHum then break end
+                    local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
+                    local token = (env.AutoCollectTokens ~= false) and findNearestSproutToken(currentSproutPos, 55) or nil
 
-                        local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
-                        local token = (env.AutoCollectTokens ~= false) and findNearestSproutToken(currentSproutPos, 55) or nil
-
-                        if token then
-                            noTokenSince = os.clock()
-                            tweenToTokenOrPos(curHrp, curHum, token, token.Position)
+                    if token then
+                        noTokenSince = os.clock()
+                        tweenToTokenOrPos(curHrp, curHum, token, token.Position)
+                    else
+                        if sprout.Parent then
+                            local offset = farmOffsets[farmStep]
+                            farmStep = (farmStep % #farmOffsets) + 1
+                            local farmPos = currentSproutPos + offset
+                            local farmY = getGroundY(farmPos)
+                            tweenToCFrame(curHrp, curHum, CFrame.new(farmPos.X, farmY, farmPos.Z), 90, function()
+                                return (not env.AutoSproutHop) or env.__BSS_CONVERTING
+                            end)
+                            task.wait(0.25)
                         else
-                            if sprout.Parent then
-                                local offset = farmOffsets[farmStep]
-                                farmStep = (farmStep % #farmOffsets) + 1
-                                local farmPos = currentSproutPos + offset
-                                local farmY = getGroundY(farmPos)
-                                tweenToCFrame(curHrp, curHum, CFrame.new(farmPos.X, farmY, farmPos.Z), 90, function()
-                                    return (not env.AutoSproutHop) or env.__BSS_CONVERTING
-                                end)
-                                task.wait(0.25)
-                            else
-                                stopWalk(curHum, curHrp)
-                                if os.clock() - noTokenSince >= 4 then
-                                    env.__BSS_SPROUT_MODE = false
-                                    serverHop()
-                                    break
-                                end
-                                task.wait(0.4)
+                            stopWalk(curHum, curHrp)
+                            if os.clock() - noTokenSince >= 4 then
+                                env.__BSS_SPROUT_MODE = false
+                                serverHop()
+                                break
                             end
+                            task.wait(0.4)
                         end
                     end
                 end
-                env.__BSS_SPROUT_MODE = false
-            else
-                serverHop()
-                task.wait(2)
             end
+
+            env.__BSS_SPROUT_MODE = false
         end
-        task.wait(1)
+
+        task.wait(0.8)
     end
 end)
