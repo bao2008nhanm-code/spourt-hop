@@ -27,8 +27,10 @@ if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = false end
 
--- Trạng thái nội bộ để Auto Tokens nhường quyền ưu tiên khi đang xử lý Sprout
+-- Trạng thái nội bộ
 env.__BSS_SPROUT_MODE = false
+env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
+env.__BSS_FAILED_SERVERS[JobId] = true
 
 local TargetTokens = {
     ["1629547638"] = "Token Link",
@@ -376,7 +378,10 @@ local function isTargetToken(tokenPart)
     return false
 end
 
-local function walkToPosition(hrp, hum, targetPos, maxWait)
+local function walkToTokenOrPos(hrp, hum, tokenPart, fallbackPos, maxWait)
+    local targetPos = (tokenPart and tokenPart.Parent and tokenPart.Position) or fallbackPos
+    if not targetPos then return false end
+
     local deltaY = targetPos.Y - hrp.Position.Y
     if deltaY > 3.5 then
         hum.Jump = true
@@ -386,6 +391,9 @@ local function walkToPosition(hrp, hum, targetPos, maxWait)
     local deadline = os.clock() + (maxWait or 1.0)
     while os.clock() < deadline do
         if not isActive() then break end
+        if tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8) then
+            return true
+        end
         local _, curHrp, curHum = getChar()
         if not curHrp or not curHum then break end
         local flatDist = (Vector3.new(curHrp.Position.X, 0, curHrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
@@ -407,12 +415,13 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed)
 
     local duration = math.clamp(dist / (speed or 65), 0.25, 4.5)
     local oldAnchored = hrp.Anchored
-    local oldGravity = workspace.Gravity
 
     if hum then
         hum:ChangeState(Enum.HumanoidStateType.Physics)
     end
     hrp.Anchored = false
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
 
     local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
     local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
@@ -433,7 +442,8 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed)
     end
 
     hrp.Anchored = oldAnchored
-    workspace.Gravity = oldGravity
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
     if hum then
         hum:ChangeState(Enum.HumanoidStateType.GettingUp)
     end
@@ -476,35 +486,98 @@ local function findNearestToken(centerPos, maxRadius, ignoreFilter)
 end
 
 local hoppingNow = false
+local teleportFailedFlag = false
+
+TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, message)
+    if player == LocalPlayer then
+        teleportFailedFlag = true
+        warn("[BSS] Teleport thất bại (có thể server full):", tostring(teleportResult), tostring(message))
+    end
+end)
+
+local function fetchCandidateServers()
+    local servers = {}
+    local cursor = ""
+
+    for _ = 1, 3 do
+        local url = string.format(
+            "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true%s",
+            tostring(PlaceId),
+            cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+        )
+        local ok, res = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if not ok or not res then break end
+
+        local parseOk, decoded = pcall(function()
+            return HttpService:JSONDecode(res)
+        end)
+        if not parseOk or not decoded or type(decoded.data) ~= "table" then break end
+
+        for _, srv in ipairs(decoded.data) do
+            local playing = tonumber(srv.playing)
+            local maxPlayers = tonumber(srv.maxPlayers)
+            if srv.id
+                and srv.id ~= JobId
+                and not env.__BSS_FAILED_SERVERS[srv.id]
+                and playing
+                and maxPlayers
+                and playing < maxPlayers
+            then
+                table.insert(servers, srv)
+            end
+        end
+
+        if decoded.nextPageCursor and decoded.nextPageCursor ~= "" then
+            cursor = decoded.nextPageCursor
+        else
+            break
+        end
+    end
+
+    if #servers == 0 then
+        env.__BSS_FAILED_SERVERS = { [JobId] = true }
+    end
+
+    return servers
+end
+
 local function serverHop()
     if hoppingNow then return end
     hoppingNow = true
     env.__BSS_SPROUT_MODE = false
-    print("[BSS] Đã hết token/mầm cây, đang chuyển sang server khác...")
+    print("[BSS] Đang tìm server mới có chỗ trống...")
     queueNextServerRun()
 
-    local url = string.format(
-        "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true",
-        tostring(PlaceId)
-    )
-    local ok, res = pcall(function()
-        return game:HttpGet(url)
-    end)
-    if ok and res then
-        local parseOk, decoded = pcall(function()
-            return HttpService:JSONDecode(res)
+    local candidates = fetchCandidateServers()
+    for _, srv in ipairs(candidates) do
+        if not isActive() then
+            hoppingNow = false
+            return
+        end
+
+        teleportFailedFlag = false
+        print(string.format("[BSS] Đang thử vào server %s (%s/%s)...", tostring(srv.id), tostring(srv.playing), tostring(srv.maxPlayers)))
+
+        pcall(function()
+            TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
         end)
-        if parseOk and decoded and type(decoded.data) == "table" then
-            for _, srv in ipairs(decoded.data) do
-                if srv.id ~= JobId and tonumber(srv.playing) and tonumber(srv.maxPlayers) and srv.playing < srv.maxPlayers then
-                    pcall(function()
-                        TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
-                    end)
-                    task.wait(5)
-                    hoppingNow = false
-                    return
-                end
+
+        local waited = 0
+        while waited < 4.5 do
+            if teleportFailedFlag then
+                env.__BSS_FAILED_SERVERS[srv.id] = true
+                break
             end
+            task.wait(0.25)
+            waited += 0.25
+        end
+
+        if not teleportFailedFlag then
+            task.wait(3)
+            hoppingNow = false
+            return
         end
     end
 
@@ -556,7 +629,7 @@ task.spawn(function()
 
                 local token = findNearestToken(hrp.Position, 80, false)
                 if token then
-                    walkToPosition(hrp, hum, token.Position, 0.9)
+                    walkToTokenOrPos(hrp, hum, token, token.Position, 0.9)
                 end
             end)
         end
@@ -652,7 +725,7 @@ task.spawn(function()
 
                         if token then
                             noTokenSince = os.clock()
-                            walkToPosition(curHrp, curHum, token.Position, 1.1)
+                            walkToTokenOrPos(curHrp, curHum, token, token.Position, 1.1)
                         else
                             if (not sprout.Parent) and (os.clock() - noTokenSince >= 4) then
                                 env.__BSS_SPROUT_MODE = false
