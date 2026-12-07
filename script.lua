@@ -153,18 +153,45 @@ local function hasClaimedHive()
     return false
 end
 
+-- Tìm đúng bệ tròn claim hive của tổ (thường là Cylinder/Part có Decal hoặc nằm ngay mặt bệ của tổ)
 local function getHiveClaimPad(hive)
-    local direct = hive:FindFirstChild("ClaimPad") or hive:FindFirstChild("HivePlatform") or hive:FindFirstChild("Pad") or hive:FindFirstChild("TouchPart")
-    if direct and direct:IsA("BasePart") then
-        return direct
-    end
+    local bestPad = nil
+    local bestScore = -1
+
     for _, desc in ipairs(hive:GetDescendants()) do
         if desc:IsA("BasePart") then
-            local lower = string.lower(desc.Name)
-            if string.find(lower, "claim") or string.find(lower, "pad") then
-                return desc
+            local score = 0
+            local nameLower = string.lower(desc.Name)
+            local hasDecal = false
+            for _, ch in ipairs(desc:GetChildren()) do
+                if ch:IsA("Decal") or ch:IsA("Texture") then
+                    hasDecal = true
+                    break
+                end
+            end
+
+            if hasDecal then
+                score += 10
+            end
+            if desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder then
+                score += 8
+            end
+            if string.find(nameLower, "pad") or string.find(nameLower, "claim") or string.find(nameLower, "platform") or string.find(nameLower, "circle") then
+                score += 6
+            end
+            if desc.Size.X >= 4 and desc.Size.Z >= 4 then
+                score += 3
+            end
+
+            if score > bestScore then
+                bestScore = score
+                bestPad = desc
             end
         end
+    end
+
+    if bestPad and bestScore > 0 then
+        return bestPad
     end
     return nil
 end
@@ -172,10 +199,11 @@ end
 local function getHiveTargetCFrame(hive)
     local pad = getHiveClaimPad(hive)
     if pad then
-        return pad.CFrame * CFrame.new(0, 3, 0)
+        local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.2
+        return CFrame.new(pad.Position.X, topY, pad.Position.Z)
     end
     local pivot = hive:GetPivot()
-    return pivot * CFrame.new(0, 3, 12)
+    return pivot * CFrame.new(0, 3, 10)
 end
 
 local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
@@ -289,19 +317,20 @@ local function claimHive()
 
                     local _, curHrp, curHum = getChar()
                     if curHrp and curHum then
-                        curHrp.CFrame = targetCf * CFrame.new(0, 0, (attempt == 1) and 0.5 or -0.5)
+                        local offset = (attempt == 1) and Vector3.new(0.4, 0, 0) or Vector3.new(-0.4, 0, 0)
+                        curHrp.CFrame = CFrame.new(targetCf.Position + offset) * targetCf.Rotation
                         curHrp.AssemblyLinearVelocity = Vector3.zero
                         curHrp.AssemblyAngularVelocity = Vector3.zero
-                        curHum:MoveTo(targetCf.Position + Vector3.new(0, 0, 1))
+                        stopWalk(curHum, curHrp)
                     end
-                    task.wait(0.35)
+                    task.wait(0.4)
                 end
 
                 fireClaimHiveRemote(hive)
                 task.wait(0.8)
 
                 if hasClaimedHive() then
-                    print("[BSS] Đã nhận tổ thành công:", tostring(hive.Name))
+                    print("[BSS] Đã claim hive thành công tại bệ:", tostring(hive.Name))
                     return true
                 end
             end
