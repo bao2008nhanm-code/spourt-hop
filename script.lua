@@ -11,6 +11,9 @@ local PlaceId = game.PlaceId
 local JobId = game.JobId
 
 local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
+local SIGNAL_FILE = "bss_sprout_signal.json"
+local SIGNAL_MAX_AGE = 45 -- giây
+
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
 local sessionId = tostring(os.clock()) .. "_" .. tostring(math.random(10000, 99999))
@@ -19,6 +22,10 @@ env.__BSS_ACTIVE_SESSION = sessionId
 local function isActive()
     return env.__BSS_ACTIVE_SESSION == sessionId
 end
+
+if env.Role == nil then env.Role = "MAIN_1" end
+if env.AutoJoinFound == nil then env.AutoJoinFound = (env.Role == "MAIN_1") end
+if env.KeepSearching == nil then env.KeepSearching = (env.Role == "MAIN_2") end
 
 if env.AutoDig == nil then env.AutoDig = true end
 if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
@@ -34,6 +41,7 @@ env.__BSS_HOPPING = false
 env.__BSS_SPROUT_SPOTTED = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
+env.__BSS_USED_SIGNALS = env.__BSS_USED_SIGNALS or {}
 
 -- Danh sách token cần thiết (đã loại Honey Token và token rác)
 local TargetTokens = {
@@ -53,6 +61,57 @@ local TargetTokens = {
     ["3835877932"] = "Tropical Drink",
     ["1952682401"] = "Ticket"
 }
+
+local function canFileSync()
+    return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+
+local function publishSproutSignal(sproutPos)
+    if not canFileSync() then return end
+    local data = {
+        placeId = PlaceId,
+        jobId = JobId,
+        finder = tostring(env.Role or "UNKNOWN"),
+        ts = os.time(),
+        pos = sproutPos and { sproutPos.X, sproutPos.Y, sproutPos.Z } or nil
+    }
+    pcall(function()
+        writefile(SIGNAL_FILE, HttpService:JSONEncode(data))
+    end)
+end
+
+local function readLatestSproutSignal()
+    if not canFileSync() then return nil end
+    local okExists, exists = pcall(isfile, SIGNAL_FILE)
+    if not okExists or not exists then return nil end
+
+    local okRead, raw = pcall(readfile, SIGNAL_FILE)
+    if not okRead or type(raw) ~= "string" or raw == "" then return nil end
+
+    local okDecode, data = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDecode or type(data) ~= "table" then return nil end
+
+    local targetPlaceId = tonumber(data.placeId)
+    local targetJobId = tostring(data.jobId or "")
+    local ts = tonumber(data.ts) or 0
+
+    if not targetPlaceId or targetJobId == "" then return nil end
+    if (os.time() - ts) > SIGNAL_MAX_AGE then return nil end
+    if targetJobId == JobId then return nil end
+    if env.__BSS_FAILED_SERVERS[targetJobId] then return nil end
+
+    local sigKey = targetJobId .. "_" .. tostring(ts)
+    if env.__BSS_USED_SIGNALS[sigKey] then return nil end
+
+    return {
+        key = sigKey,
+        placeId = targetPlaceId,
+        jobId = targetJobId,
+        finder = tostring(data.finder or "PEER")
+    }
+end
 
 local function isCollectibleDescendant(obj)
     local collectibles = workspace:FindFirstChild("Collectibles")
@@ -513,6 +572,9 @@ local function queueNextServerRun()
             task.wait(1.8)
 
             local g = (type(getgenv) == "function" and getgenv()) or _G
+            g.Role = %q
+            g.AutoJoinFound = %s
+            g.KeepSearching = %s
             g.AutoDig = %s
             g.AutoCollectTokens = %s
             g.UseTokenFilter = %s
@@ -528,6 +590,9 @@ local function queueNextServerRun()
             end
         end)
     ]],
+        tostring(env.Role or "MAIN_1"),
+        tostring(env.AutoJoinFound == true),
+        tostring(env.KeepSearching == true),
         tostring(env.AutoDig == true),
         tostring(env.AutoCollectTokens == true),
         tostring(env.UseTokenFilter == true),
@@ -601,9 +666,9 @@ local function createMenu()
     titleLabel.Size = UDim2.new(1, -40, 1, 0)
     titleLabel.Position = UDim2.new(0, 10, 0, 0)
     titleLabel.BackgroundTransparency = 1
-    titleLabel.Text = "BSS Control Menu"
+    titleLabel.Text = "BSS Menu [" .. tostring(env.Role or "MAIN_1") .. "]"
     titleLabel.TextColor3 = Color3.fromRGB(255, 215, 64)
-    titleLabel.TextSize = 14
+    titleLabel.TextSize = 13
     titleLabel.Font = Enum.Font.GothamBold
     titleLabel.TextXAlignment = Enum.TextXAlignment.Left
     titleLabel.Parent = titleBar
@@ -745,7 +810,7 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (Nhận diện Sprout tức thì -> Tween Hive & Sprout -> Chạy bộ Farm & Loot Token).")
+print("[BSS] Đã chạy Role:", tostring(env.Role))
 
 -- Chỉ nhận token cần thiết trong TargetTokens (bỏ qua Honey Token và token rác)
 local function isTargetToken(tokenPart)
@@ -817,6 +882,42 @@ TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, mess
     end
 end)
 
+local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
+    if not targetPlaceId or not targetJobId or targetJobId == "" or targetJobId == JobId then
+        return false
+    end
+    if env.__BSS_HOPPING then return false end
+
+    env.__BSS_HOPPING = true
+    env.__BSS_SPROUT_MODE = false
+    if sigKey then
+        env.__BSS_USED_SIGNALS[sigKey] = true
+    end
+
+    queueNextServerRun()
+    teleportFailedFlag = false
+    print(string.format("[BSS] %s đang join server có sprout: %s", tostring(env.Role), tostring(targetJobId)))
+
+    pcall(function()
+        TeleportService:TeleportToPlaceInstance(targetPlaceId, targetJobId, LocalPlayer)
+    end)
+
+    local waited = 0
+    while waited < 4 do
+        if teleportFailedFlag then
+            env.__BSS_FAILED_SERVERS[targetJobId] = true
+            env.__BSS_HOPPING = false
+            return false
+        end
+        task.wait(0.2)
+        waited += 0.2
+    end
+
+    task.wait(3)
+    env.__BSS_HOPPING = false
+    return true
+end
+
 local function fetchCandidateServers()
     local servers = {}
     local cursor = ""
@@ -865,9 +966,9 @@ local function fetchCandidateServers()
     return servers
 end
 
-local function serverHop()
-    if env.__BSS_HOPPING or env.__BSS_SPROUT_SPOTTED or findActiveSprout() then
-        env.__BSS_HOPPING = false
+local function serverHop(forceSearch)
+    if env.__BSS_HOPPING then return end
+    if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
         return
     end
 
@@ -877,7 +978,22 @@ local function serverHop()
 
     local candidates = fetchCandidateServers()
     for _, srv in ipairs(candidates) do
-        if not isActive() or not env.AutoSproutHop or env.__BSS_SPROUT_SPOTTED or findActiveSprout() then
+        if not isActive() or not env.AutoSproutHop then
+            env.__BSS_HOPPING = false
+            return
+        end
+
+        -- Nếu là MAIN_1 và đang bật AutoJoinFound thì ưu tiên join server có sprout vừa báo về
+        if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
+            local sig = readLatestSproutSignal()
+            if sig then
+                env.__BSS_HOPPING = false
+                joinSpecificServer(sig.placeId, sig.jobId, sig.key)
+                return
+            end
+        end
+
+        if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
             env.__BSS_HOPPING = false
             return
         end
@@ -893,7 +1009,15 @@ local function serverHop()
                 env.__BSS_FAILED_SERVERS[srv.id] = true
                 break
             end
-            if env.__BSS_SPROUT_SPOTTED or findActiveSprout() then
+            if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
+                local sig = readLatestSproutSignal()
+                if sig then
+                    env.__BSS_HOPPING = false
+                    joinSpecificServer(sig.placeId, sig.jobId, sig.key)
+                    return
+                end
+            end
+            if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
                 env.__BSS_HOPPING = false
                 return
             end
@@ -908,30 +1032,47 @@ local function serverHop()
         end
     end
 
-    if not env.__BSS_SPROUT_SPOTTED and not findActiveSprout() then
-        pcall(function()
-            TeleportService:Teleport(PlaceId, LocalPlayer)
-        end)
-        task.wait(4)
-    end
+    pcall(function()
+        TeleportService:Teleport(PlaceId, LocalPlayer)
+    end)
+    task.wait(4)
     env.__BSS_HOPPING = false
+end
+
+local function onSproutDetected(sprout)
+    env.__BSS_SPROUT_SPOTTED = true
+    local pos = nil
+    if sprout then
+        pcall(function()
+            pos = sprout:GetPivot().Position
+        end)
+    end
+    publishSproutSignal(pos)
+
+    -- Nếu KeepSearching = true (ví dụ MAIN_2), báo JobId xong thì tiếp tục hop tìm tiếp
+    if env.KeepSearching and not env.__BSS_SPROUT_MODE then
+        env.__BSS_HOPPING = false
+        serverHop(true)
+        return true
+    end
+
+    env.__BSS_HOPPING = false
+    return false
 end
 
 -- Lắng nghe sprout xuất hiện tức thì trong workspace.Sprouts
 local function bindSproutListener()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
     if sproutsFolder then
-        if findActiveSprout() then
-            env.__BSS_SPROUT_SPOTTED = true
-            env.__BSS_HOPPING = false
+        local existing = findActiveSprout()
+        if existing then
+            onSproutDetected(existing)
         end
         sproutsFolder.ChildAdded:Connect(function(child)
             if not isActive() then return end
             task.wait(0.05)
-            if isValidSproutInstance(child) or findActiveSprout() then
-                env.__BSS_SPROUT_SPOTTED = true
-                env.__BSS_HOPPING = false
-                print("[BSS] Phát hiện Sprout tức thì -> dừng hop & xử lý ngay!")
+            if isValidSproutInstance(child) then
+                onSproutDetected(child)
             end
         end)
     end
@@ -1011,7 +1152,7 @@ task.spawn(function()
     end
 end)
 
--- 3. Luồng chính: Nhận diện Sprout tức thì -> Tween claim hive -> Tween tới sprout -> Chạy bộ farm & loot token cần thiết
+-- 3. Luồng chính: Phối hợp 2 acc -> Tween claim hive -> Tween tới sprout -> Chạy bộ farm & loot token cần thiết
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -1030,34 +1171,47 @@ task.spawn(function()
 
         if env.AutoSproutHop and not env.__BSS_CONVERTING then
             local sprout = findActiveSprout()
-            if sprout then
-                env.__BSS_SPROUT_SPOTTED = true
-                env.__BSS_HOPPING = false
-            else
-                -- Chờ ngắn xem Sprouts load/spawn kịp không trước khi hop tiếp
-                local waitDeadline = os.clock() + 2.2
+            if not sprout then
+                local waitDeadline = os.clock() + 2.0
                 while os.clock() < waitDeadline do
                     if not isActive() or not env.AutoSproutHop then break end
-                    sprout = findActiveSprout()
-                    if sprout then
-                        env.__BSS_SPROUT_SPOTTED = true
-                        env.__BSS_HOPPING = false
-                        break
+
+                    -- Nếu là acc nhận join (MAIN_1) và chưa ở server có sprout -> kiểm tra tín hiệu từ acc kia
+                    if env.AutoJoinFound and not env.__BSS_HOPPING then
+                        local sig = readLatestSproutSignal()
+                        if sig then
+                            joinSpecificServer(sig.placeId, sig.jobId, sig.key)
+                            break
+                        end
                     end
-                    task.wait(0.1)
+
+                    sprout = findActiveSprout()
+                    if sprout then break end
+                    task.wait(0.12)
                 end
             end
 
             if not sprout then
                 env.__BSS_SPROUT_SPOTTED = false
                 if not env.__BSS_HOPPING then
-                    serverHop()
+                    serverHop(false)
                 end
+                task.wait(0.4)
+                continue
+            end
+
+            -- Đã thấy sprout ở server hiện tại
+            env.__BSS_SPROUT_SPOTTED = true
+            publishSproutSignal(sprout:GetPivot().Position)
+
+            -- Nếu acc được cấu hình KeepSearching = true (như MAIN_2) thì báo xong hop đi tìm tiếp
+            if env.KeepSearching and not env.__BSS_SPROUT_MODE then
+                serverHop(true)
                 task.wait(0.5)
                 continue
             end
 
-            -- Đã nhận diện server có sprout -> Tween claim hive trước
+            -- Tween claim hive xong mới tween tới sprout
             local claimed = ensureClaimedHiveBeforeMove()
             if not claimed then
                 task.wait(0.8)
@@ -1103,7 +1257,7 @@ task.spawn(function()
                         if os.clock() - noTokenSince >= 4 then
                             env.__BSS_SPROUT_MODE = false
                             env.__BSS_SPROUT_SPOTTED = false
-                            serverHop()
+                            serverHop(false)
                             break
                         end
                         task.wait(0.35)
