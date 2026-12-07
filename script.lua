@@ -13,7 +13,6 @@ local JobId = game.JobId
 local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
--- Tạo mã phiên riêng cho mỗi lần chạy
 local sessionId = tostring(os.clock()) .. "_" .. tostring(math.random(10000, 99999))
 env.__BSS_ACTIVE_SESSION = sessionId
 
@@ -21,17 +20,13 @@ local function isActive()
     return env.__BSS_ACTIVE_SESSION == sessionId
 end
 
--- Khởi tạo trạng thái mặc định
 if env.AutoDig == nil then env.AutoDig = true end
 if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
 if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = false end
 
--- FPS Boost luôn bật
 env.FPSBoost = true
-
--- Trạng thái nội bộ
 env.__BSS_SPROUT_MODE = false
 env.__BSS_CONVERTING = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
@@ -39,7 +34,6 @@ env.__BSS_FAILED_SERVERS[JobId] = true
 
 local TargetTokens = {
     ["1629547638"] = "Token Link",
-    ["1472135114"] = "Honey Token",
     ["2028574353"] = "Treat",
     ["1471882621"] = "Royal Jelly",
     ["2504978518"] = "Glue",
@@ -76,7 +70,6 @@ local function optimizeSingleInstance(obj)
     end)
 end
 
--- FPS Boost luôn bật (giữ nguyên Decal của Collectibles để bộ lọc token hoạt động)
 local function applyAlwaysOnFPSBoost()
     pcall(function()
         settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
@@ -103,7 +96,6 @@ workspace.DescendantAdded:Connect(function(obj)
     optimizeSingleInstance(obj)
 end)
 
--- Chống AFK
 pcall(function()
     LocalPlayer.Idled:Connect(function()
         if not isActive() then return end
@@ -121,6 +113,14 @@ local function getChar()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
     return char, hrp, hum
+end
+
+local function stopWalk(hum, hrp)
+    if hum and hrp then
+        pcall(function()
+            hum:MoveTo(hrp.Position)
+        end)
+    end
 end
 
 local function getGroundY(pos)
@@ -180,6 +180,8 @@ end
 
 local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     if not hrp or not targetCFrame then return false end
+    stopWalk(hum, hrp)
+
     local dist = (hrp.Position - targetCFrame.Position).Magnitude
     if dist <= 4 then
         hrp.CFrame = targetCFrame
@@ -224,6 +226,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     end
     if curHum then
         curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        stopWalk(curHum, curHrp)
     end
     return completed
 end
@@ -538,26 +541,37 @@ local function walkToTokenOrPos(hrp, hum, tokenPart, fallbackPos, maxWait)
 
     local deadline = os.clock() + (maxWait or 1.0)
     while os.clock() < deadline do
-        if not isActive() then break end
+        if not isActive() or env.__BSS_CONVERTING then
+            stopWalk(hum, hrp)
+            break
+        end
         if tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8) then
+            stopWalk(hum, hrp)
             return true
         end
         local _, curHrp, curHum = getChar()
         if not curHrp or not curHum then break end
         local flatDist = (Vector3.new(curHrp.Position.X, 0, curHrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
         if flatDist <= 3.5 then
+            stopWalk(curHum, curHrp)
             return true
         end
         task.wait(0.08)
     end
+    stopWalk(hum, hrp)
     return false
 end
 
 local function findActiveSprout()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
-    if sproutsFolder then
-        for _, sprout in ipairs(sproutsFolder:GetChildren()) do
-            if sprout:IsA("Model") or sprout:IsA("BasePart") then
+    if not sproutsFolder then return nil end
+
+    for _, sprout in ipairs(sproutsFolder:GetChildren()) do
+        if sprout:IsA("Model") or sprout:IsA("BasePart") then
+            local ok, pos = pcall(function()
+                return sprout:GetPivot().Position
+            end)
+            if ok and typeof(pos) == "Vector3" and pos.Magnitude > 5 then
                 return sprout
             end
         end
@@ -691,7 +705,6 @@ local function serverHop()
     hoppingNow = false
 end
 
--- Tự tween tới tổ và claim khi load script
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -803,13 +816,11 @@ task.spawn(function()
                 local _, hrp, hum = getChar()
 
                 if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
-                    -- Bước 1: Tween tới gần phía trên Sprout
                     local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
                     tweenToCFrame(hrp, hum, approachCFrame, 70, function()
                         return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                     end)
 
-                    -- Bước 2: Hạ xuống mặt đất gần Sprout để đi bộ nhặt token
                     local _, hrpDown, humDown = getChar()
                     if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                         local groundY = getGroundY(sproutPos)
@@ -818,7 +829,6 @@ task.spawn(function()
                         end)
                     end
 
-                    -- Bước 3: Đi bộ nhặt token quanh Sprout cho tới khi mầm cây mất và hết token
                     local noTokenSince = os.clock()
                     while isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING do
                         local _, curHrp, curHum = getChar()
@@ -831,6 +841,7 @@ task.spawn(function()
                             noTokenSince = os.clock()
                             walkToTokenOrPos(curHrp, curHum, token, token.Position, 1.1)
                         else
+                            stopWalk(curHum, curHrp)
                             if (not sprout.Parent) and (os.clock() - noTokenSince >= 4) then
                                 env.__BSS_SPROUT_MODE = false
                                 serverHop()
@@ -849,4 +860,3 @@ task.spawn(function()
         task.wait(1)
     end
 end)
-```[cite: 4]
