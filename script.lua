@@ -8,7 +8,14 @@ local LocalPlayer = Players.LocalPlayer
 local PlaceId = game.PlaceId
 local JobId = game.JobId
 
+local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
 local env = (type(getgenv) == "function" and getgenv()) or _G
+
+-- Chống chạy trùng khi script tự kích hoạt lại sau khi đổi server
+if env.__BSS_SCRIPT_ACTIVE then
+    return
+end
+env.__BSS_SCRIPT_ACTIVE = true
 
 env.AutoDig = env.AutoDig ~= nil and env.AutoDig or true
 env.AutoCollectTokens = env.AutoCollectTokens ~= nil and env.AutoCollectTokens or true
@@ -41,6 +48,37 @@ LocalPlayer.Idled:Connect(function()
         VirtualUser:ClickButton2(Vector2.new())
     end)
 end)
+
+local function queueNextServerRun()
+    local queueFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
+        or (type(queueonteleport) == "function" and queueonteleport)
+        or (type(syn) == "table" and type(syn.queue_on_teleport) == "function" and syn.queue_on_teleport)
+
+    if not queueFn then
+        return false
+    end
+
+    local payload = string.format([[
+        local env = (type(getgenv) == "function" and getgenv()) or _G
+        env.__BSS_SCRIPT_ACTIVE = false
+        env.AutoDig = %s
+        env.AutoCollectTokens = %s
+        env.UseTokenFilter = %s
+        env.AutoConvert = %s
+        env.AutoSproutHop = %s
+        loadstring(game:HttpGet(%q))()
+    ]],
+        tostring(env.AutoDig == true),
+        tostring(env.AutoCollectTokens == true),
+        tostring(env.UseTokenFilter == true),
+        tostring(env.AutoConvert == true),
+        tostring(env.AutoSproutHop == true),
+        SCRIPT_URL
+    )
+
+    local ok = pcall(queueFn, payload)
+    return ok
+end
 
 local function getGuiParent()
     if type(gethui) == "function" then
@@ -213,6 +251,8 @@ local function findActiveSprout()
 end
 
 local function serverHop()
+    queueNextServerRun()
+
     local url = string.format(
         "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true",
         tostring(PlaceId)
@@ -336,4 +376,4 @@ task.spawn(function()
         end
         task.wait(1)
     end
-end)11111111111112
+end)
