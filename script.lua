@@ -32,6 +32,7 @@ env.__BSS_CONVERTING = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 
+-- Danh sách token có giá trị (đã loại Honey Token và các token rác)
 local TargetTokens = {
     ["1629547638"] = "Token Link",
     ["2028574353"] = "Treat",
@@ -583,11 +584,12 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (Tween Only + FPS Boost ALWAYS ON).")
+print("[BSS] Script đã khởi chạy thành công (Chỉ nhặt token Sprout + Lọc token rác + FPS Boost ALWAYS ON).")
 
+-- Luôn lọc chặt theo TargetTokens để bỏ qua token rác và Honey Token
 local function isTargetToken(tokenPart)
-    if not env.UseTokenFilter then
-        return true
+    if not tokenPart or not tokenPart.Parent then
+        return false
     end
     for _, child in ipairs(tokenPart:GetChildren()) do
         if child:IsA("Decal") and child.Texture ~= "" then
@@ -607,7 +609,7 @@ local function tweenToTokenOrPos(hrp, hum, tokenPart, fallbackPos)
     local yPos = getGroundY(targetPos)
     local targetCf = CFrame.new(targetPos.X, math.max(yPos, targetPos.Y + 2.5), targetPos.Z)
     return tweenToCFrame(hrp, hum, targetCf, 85, function()
-        return env.__BSS_CONVERTING or (tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8))
+        return env.__BSS_CONVERTING or (not env.__BSS_SPROUT_MODE) or (tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8))
     end)
 end
 
@@ -628,22 +630,20 @@ local function findActiveSprout()
     return nil
 end
 
-local function findNearestToken(centerPos, maxRadius, ignoreFilter)
+local function findNearestSproutToken(sproutCenterPos, maxRadius)
     local collectibles = workspace:FindFirstChild("Collectibles")
-    if not collectibles then return nil end
+    if not collectibles or not sproutCenterPos then return nil end
 
     local bestToken = nil
-    local bestDist = maxRadius or 180
+    local bestDist = maxRadius or 55
 
     for _, token in ipairs(collectibles:GetChildren()) do
-        if token:IsA("BasePart") and token.Transparency < 0.8 then
-            local allowed = ignoreFilter and true or isTargetToken(token)
-            if allowed then
-                local dist = (token.Position - centerPos).Magnitude
-                if dist <= bestDist then
-                    bestDist = dist
-                    bestToken = token
-                end
+        if token:IsA("BasePart") and token.Transparency < 0.8 and isTargetToken(token) then
+            local flatDist = (Vector3.new(token.Position.X, 0, token.Position.Z) - Vector3.new(sproutCenterPos.X, 0, sproutCenterPos.Z)).Magnitude
+            local heightDiff = math.abs(token.Position.Y - sproutCenterPos.Y)
+            if flatDist <= bestDist and heightDiff <= 25 then
+                bestDist = flatDist
+                bestToken = token
             end
         end
     end
@@ -775,7 +775,7 @@ task.spawn(function()
     end
 end)
 
--- 1. Auto Dig
+-- 1. Auto Dig (đập khi đang ở sprout hoặc khi AutoDig bật)
 task.spawn(function()
     while task.wait(0.15) do
         if not isActive() then break end
@@ -792,25 +792,7 @@ task.spawn(function()
     end
 end)
 
--- 2. Auto Collect Tokens (tween tới token khi không ở Sprout Mode hoặc đang đổi mật)
-task.spawn(function()
-    while task.wait(0.2) do
-        if not isActive() then break end
-        if env.AutoCollectTokens and not env.__BSS_SPROUT_MODE and not env.__BSS_CONVERTING and workspace:FindFirstChild("Collectibles") then
-            pcall(function()
-                local _, hrp, hum = getChar()
-                if not hrp or not hum then return end
-
-                local token = findNearestToken(hrp.Position, 180, false)
-                if token then
-                    tweenToTokenOrPos(hrp, hum, token, token.Position)
-                end
-            end)
-        end
-    end
-end)
-
--- 3. Auto Convert
+-- 2. Auto Convert
 task.spawn(function()
     while task.wait(1) do
         if not isActive() then break end
@@ -853,7 +835,7 @@ task.spawn(function()
     end
 end)
 
--- 4. Sprout Hop: Có sprout -> claim hive -> tween tới sprout -> tween nhặt token -> hết token thì hop server mới
+-- 3. Sprout Hop: Có sprout -> claim hive -> tween tới sprout -> chỉ nhặt token mục tiêu quanh sprout -> hết thì hop server mới
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -893,7 +875,7 @@ task.spawn(function()
                         if not curHrp or not curHum then break end
 
                         local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
-                        local token = findNearestToken(currentSproutPos, 65, false)
+                        local token = (env.AutoCollectTokens ~= false) and findNearestSproutToken(currentSproutPos, 55) or nil
 
                         if token then
                             noTokenSince = os.clock()
@@ -905,7 +887,7 @@ task.spawn(function()
                                 serverHop()
                                 break
                             end
-                            task.wait(0.5)
+                            task.wait(0.4)
                         end
                     end
                 end
