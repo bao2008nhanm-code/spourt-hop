@@ -34,7 +34,7 @@ env.__BSS_HOPPING = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 
--- Danh sách token có giá trị (đã loại Honey Token và token rác)
+-- Danh sách token cần thiết (đã loại Honey Token và token rác)
 local TargetTokens = {
     ["1629547638"] = "Token Link",
     ["2028574353"] = "Treat",
@@ -172,17 +172,110 @@ local function stopWalk(hum, hrp)
     end
 end
 
-local function getGroundY(pos)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    if LocalPlayer.Character then
-        params.FilterDescendantsInstances = { LocalPlayer.Character }
+local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
+    if not hrp or not targetCFrame then return false end
+    stopWalk(hum, hrp)
+    applyWalkSpeedToHum(hum)
+
+    local dist = (hrp.Position - targetCFrame.Position).Magnitude
+    if dist <= 3.5 then
+        hrp.CFrame = targetCFrame
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        return true
     end
-    local result = workspace:Raycast(pos + Vector3.new(0, 15, 0), Vector3.new(0, -60, 0), params)
-    if result then
-        return result.Position.Y + 3
+
+    local effectiveSpeed = math.max(speed or 90, (tonumber(env.WalkSpeed) or 90) * 1.5)
+    local duration = math.clamp(dist / effectiveSpeed, 0.12, 3.5)
+    local oldAnchored = hrp.Anchored
+
+    if hum then
+        hum:ChangeState(Enum.HumanoidStateType.Physics)
     end
-    return pos.Y
+    hrp.Anchored = false
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+    local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
+    local completed = false
+
+    tween.Completed:Connect(function()
+        completed = true
+    end)
+
+    tween:Play()
+    local startClock = os.clock()
+    while not completed and (os.clock() - startClock) < (duration + 0.4) do
+        if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
+            tween:Cancel()
+            break
+        end
+        task.wait(0.05)
+    end
+
+    local _, curHrp, curHum = getChar()
+    if curHrp then
+        curHrp.Anchored = oldAnchored
+        curHrp.AssemblyLinearVelocity = Vector3.zero
+        curHrp.AssemblyAngularVelocity = Vector3.zero
+    end
+    if curHum then
+        curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        applyWalkSpeedToHum(curHum)
+        stopWalk(curHum, curHrp)
+    end
+
+    local finalHrp = select(2, getChar())
+    if finalHrp and (finalHrp.Position - targetCFrame.Position).Magnitude <= 6 then
+        return true
+    end
+    return completed
+end
+
+local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
+    if not hrp or not hum or not targetPos then return false end
+    applyWalkSpeedToHum(hum)
+
+    local maxTime = timeoutSec or 5
+    local startClock = os.clock()
+
+    while (os.clock() - startClock) < maxTime do
+        if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
+            pcall(function() hum:MoveTo(hrp.Position) end)
+            return false
+        end
+
+        local _, curHrp, curHum = getChar()
+        if not curHrp or not curHum then
+            return false
+        end
+        applyWalkSpeedToHum(curHum)
+
+        local flatDist = (Vector3.new(targetPos.X, 0, targetPos.Z) - Vector3.new(curHrp.Position.X, 0, curHrp.Position.Z)).Magnitude
+        if flatDist <= 3.5 then
+            return true
+        end
+
+        pcall(function()
+            curHum:MoveTo(targetPos)
+        end)
+
+        if curHrp.AssemblyLinearVelocity.Magnitude < 6 and (os.clock() - startClock) > 0.6 then
+            pcall(function()
+                curHum.Jump = true
+            end)
+        end
+
+        task.wait(0.12)
+    end
+
+    local finalHrp = select(2, getChar())
+    if finalHrp then
+        local remain = (Vector3.new(targetPos.X, 0, targetPos.Z) - Vector3.new(finalHrp.Position.X, 0, finalHrp.Position.Z)).Magnitude
+        return remain <= 5
+    end
+    return false
 end
 
 local function hasClaimedHive()
@@ -289,67 +382,6 @@ local function getHiveTargetCFrame(hive)
     return pivot * CFrame.new(0, 3, 10)
 end
 
-local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
-    if not hrp or not targetCFrame then return false end
-    stopWalk(hum, hrp)
-    applyWalkSpeedToHum(hum)
-
-    local dist = (hrp.Position - targetCFrame.Position).Magnitude
-    if dist <= 3.5 then
-        hrp.CFrame = targetCFrame
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        return true
-    end
-
-    local effectiveSpeed = math.max(speed or 90, (tonumber(env.WalkSpeed) or 90) * 1.5)
-    local duration = math.clamp(dist / effectiveSpeed, 0.12, 3.5)
-    local oldAnchored = hrp.Anchored
-
-    if hum then
-        hum:ChangeState(Enum.HumanoidStateType.Physics)
-    end
-    hrp.Anchored = false
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
-
-    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
-    local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
-    local completed = false
-
-    tween.Completed:Connect(function()
-        completed = true
-    end)
-
-    tween:Play()
-    local startClock = os.clock()
-    while not completed and (os.clock() - startClock) < (duration + 0.4) do
-        if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
-            tween:Cancel()
-            break
-        end
-        task.wait(0.05)
-    end
-
-    local _, curHrp, curHum = getChar()
-    if curHrp then
-        curHrp.Anchored = oldAnchored
-        curHrp.AssemblyLinearVelocity = Vector3.zero
-        curHrp.AssemblyAngularVelocity = Vector3.zero
-    end
-    if curHum then
-        curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
-        applyWalkSpeedToHum(curHum)
-        stopWalk(curHum, curHrp)
-    end
-
-    local finalHrp = select(2, getChar())
-    if finalHrp and (finalHrp.Position - targetCFrame.Position).Magnitude <= 6 then
-        return true
-    end
-    return completed
-end
-
 local function fireClaimHiveRemote(hive)
     local events = ReplicatedStorage:FindFirstChild("Events")
     if not events then return end
@@ -398,6 +430,7 @@ local function claimHive()
 
                 local _, hrp, hum = getChar()
                 if hrp and hum then
+                    -- Tween tới ô claim hive
                     tweenToCFrame(hrp, hum, targetCf, 95)
                     task.wait(0.2)
 
@@ -416,7 +449,7 @@ local function claimHive()
                 task.wait(0.75)
 
                 if hasClaimedHive() then
-                    print("[BSS] Đã claim hive thành công:", tostring(hive.Name))
+                    print("[BSS] Đã claim hive:", tostring(hive.Name))
                     return true
                 end
             end
@@ -461,7 +494,6 @@ end
 local function queueNextServerRun()
     local queueFn = getQueueTeleportFn()
     if not queueFn then
-        warn("[BSS] Không tìm thấy hàm queue_on_teleport -> cần bật Auto-Execute của executor hoặc chạy lại thủ công.")
         return false
     end
 
@@ -505,12 +537,8 @@ local function queueNextServerRun()
         bustUrl
     )
 
-    local ok, err = pcall(queueFn, payload)
-    if not ok then
-        warn("[BSS] Lỗi xếp hàng auto-execute:", err)
-        return false
-    end
-    return true
+    local ok = pcall(queueFn, payload)
+    return ok
 end
 
 local function getGuiParent()
@@ -717,9 +745,9 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (Hop tìm server có Sprout -> Claim Hive -> Tween Farm).")
+print("[BSS] Script đã khởi chạy thành công (Tween Hive & Sprout -> Chạy bộ Farm & Loot Token).")
 
--- Luôn lọc chặt theo TargetTokens để bỏ qua token rác và Honey Token
+-- Chỉ nhận token cần thiết trong TargetTokens (bỏ qua Honey Token và token rác)
 local function isTargetToken(tokenPart)
     if not tokenPart or not tokenPart.Parent then
         return false
@@ -733,17 +761,6 @@ local function isTargetToken(tokenPart)
         end
     end
     return false
-end
-
-local function tweenToTokenOrPos(hrp, hum, tokenPart, fallbackPos)
-    local targetPos = (tokenPart and tokenPart.Parent and tokenPart.Position) or fallbackPos
-    if not targetPos then return false end
-
-    local yPos = getGroundY(targetPos)
-    local targetCf = CFrame.new(targetPos.X, math.max(yPos, targetPos.Y + 2.5), targetPos.Z)
-    return tweenToCFrame(hrp, hum, targetCf, 95, function()
-        return env.__BSS_CONVERTING or (not env.__BSS_SPROUT_MODE) or (tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8))
-    end)
 end
 
 local function findActiveSprout()
@@ -764,7 +781,7 @@ local function findActiveSprout()
 end
 
 local function waitForSproutInCurrentServer(maxWaitSec)
-    local deadline = os.clock() + (maxWaitSec or 4)
+    local deadline = os.clock() + (maxWaitSec or 3.5)
     while os.clock() < deadline do
         if not isActive() then return nil end
         local sp = findActiveSprout()
@@ -859,7 +876,7 @@ local function serverHop()
     if env.__BSS_HOPPING then return end
     env.__BSS_HOPPING = true
     env.__BSS_SPROUT_MODE = false
-    print("[BSS] Server hiện tại không có sprout -> đang hop tìm server có sprout...")
+    print("[BSS] Chưa có sprout -> đang hop tìm server có sprout...")
     queueNextServerRun()
 
     local candidates = fetchCandidateServers()
@@ -941,9 +958,9 @@ task.spawn(function()
 
                     local _, hrp, hum = getChar()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-                    if hrp and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
-                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 90)
-                        task.wait(1)
+                    if hrp and hum and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
+                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 95)
+                        task.wait(0.8)
                         pcall(function()
                             local events = ReplicatedStorage:FindFirstChild("Events")
                             local cmd = events and events:FindFirstChild("PlayerHiveCommand")
@@ -956,7 +973,7 @@ task.spawn(function()
                             task.wait(1)
                             elapsed += 1
                         until pollen.Value <= 0 or not env.AutoConvert or not isActive() or elapsed >= 60
-                        task.wait(2)
+                        task.wait(1.5)
                     end
 
                     env.__BSS_CONVERTING = false
@@ -966,7 +983,7 @@ task.spawn(function()
     end
 end)
 
--- 3. Luồng chính: Chắc chắn ở server có Sprout -> Claim Hive -> Tween Farm & Nhặt Token Mục Tiêu -> Hết Sprout thì Hop tiếp
+-- 3. Luồng chính: Tìm server có sprout -> Tween claim hive -> Tween tới sprout -> Chạy bộ farm & loot token cần thiết -> Hết thì hop tiếp
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -992,7 +1009,7 @@ task.spawn(function()
                 continue
             end
 
-            -- Đã xác nhận có sprout trong server -> claim hive trước rồi mới di chuyển tới sprout
+            -- 1 & 2: Tìm thấy sprout -> tween claim hive trước
             local claimed = ensureClaimedHiveBeforeMove()
             if not claimed then
                 task.wait(1)
@@ -1003,51 +1020,44 @@ task.spawn(function()
             local sproutPos = sprout:GetPivot().Position
             local _, hrp, hum = getChar()
 
-            if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
-                local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
-                tweenToCFrame(hrp, hum, approachCFrame, 95, function()
+            if hrp and hum then
+                -- 3: Tween tới chỗ sprout
+                tweenToCFrame(hrp, hum, CFrame.new(sproutPos + Vector3.new(0, 3, 4)), 95, function()
                     return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                 end)
 
-                local _, hrpDown, humDown = getChar()
-                if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
-                    local groundY = getGroundY(sproutPos)
-                    tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 90, function()
-                        return (not env.AutoSproutHop) or env.__BSS_CONVERTING
-                    end)
-                end
-
                 local noTokenSince = os.clock()
                 local farmStep = 1
+
                 while isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING do
                     local _, curHrp, curHum = getChar()
                     if not curHrp or not curHum then break end
 
                     local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
+                    -- 4: Chạy bộ loot token cần thiết quanh sprout
                     local token = (env.AutoCollectTokens ~= false) and findNearestSproutToken(currentSproutPos, 55) or nil
 
                     if token then
                         noTokenSince = os.clock()
-                        tweenToTokenOrPos(curHrp, curHum, token, token.Position)
+                        runToPos(curHrp, curHum, token.Position, 4, function()
+                            return (not env.AutoSproutHop) or env.__BSS_CONVERTING or (not token.Parent) or token.Transparency >= 0.8
+                        end)
+                    elseif sprout.Parent then
+                        -- Chạy bộ quanh chỗ sprout để farm
+                        local offset = farmOffsets[farmStep]
+                        farmStep = (farmStep % #farmOffsets) + 1
+                        runToPos(curHrp, curHum, currentSproutPos + offset, 3, function()
+                            return (not env.AutoSproutHop) or env.__BSS_CONVERTING
+                        end)
+                        task.wait(0.2)
                     else
-                        if sprout.Parent then
-                            local offset = farmOffsets[farmStep]
-                            farmStep = (farmStep % #farmOffsets) + 1
-                            local farmPos = currentSproutPos + offset
-                            local farmY = getGroundY(farmPos)
-                            tweenToCFrame(curHrp, curHum, CFrame.new(farmPos.X, farmY, farmPos.Z), 90, function()
-                                return (not env.AutoSproutHop) or env.__BSS_CONVERTING
-                            end)
-                            task.wait(0.25)
-                        else
-                            stopWalk(curHum, curHrp)
-                            if os.clock() - noTokenSince >= 4 then
-                                env.__BSS_SPROUT_MODE = false
-                                serverHop()
-                                break
-                            end
-                            task.wait(0.4)
+                        stopWalk(curHum, curHrp)
+                        if os.clock() - noTokenSince >= 4 then
+                            env.__BSS_SPROUT_MODE = false
+                            serverHop()
+                            break
                         end
+                        task.wait(0.35)
                     end
                 end
             end
