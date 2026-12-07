@@ -11,18 +11,18 @@ local JobId = game.JobId
 local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
--- Tạo ID phiên riêng cho lần chạy hiện tại để chống chạy trùng mà không bị kẹt cờ cũ
-local sessionId = tostring(os.clock()) .. "_" .. tostring(math.random(1000, 9999))
+-- Tạo mã phiên riêng cho mỗi lần chạy
+local sessionId = tostring(os.clock()) .. "_" .. tostring(math.random(10000, 99999))
 env.__BSS_ACTIVE_SESSION = sessionId
 
-local function isCurrentSession()
+local function isActive()
     return env.__BSS_ACTIVE_SESSION == sessionId
 end
 
--- Giá trị mặc định
+-- Khởi tạo trạng thái mặc định (để mặc định true cho các tính năng chính để dễ test)
 if env.AutoDig == nil then env.AutoDig = true end
 if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
-if env.UseTokenFilter == nil then env.UseTokenFilter = true end
+if env.UseTokenFilter == nil then env.UseTokenFilter = false end -- Tạm để false để test nhặt mọi token gần trước; bật true khi cần lọc
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = false end
 
@@ -46,18 +46,22 @@ local TargetTokens = {
 }
 
 -- Chống AFK
-LocalPlayer.Idled:Connect(function()
-    if not isCurrentSession() then return end
-    pcall(function()
-        VirtualUser:CaptureController()
-        VirtualUser:ClickButton2(Vector2.new())
+pcall(function()
+    LocalPlayer.Idled:Connect(function()
+        if not isActive() then return end
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+        end)
     end)
 end)
 
-local function getCharacterParts()
-    local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-    local hrp = char:WaitForChild("HumanoidRootPart")
-    local hum = char:WaitForChild("Humanoid")
+local function getChar()
+    local char = LocalPlayer.Character
+    if not char or not char.Parent then return nil, nil, nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
     return char, hrp, hum
 end
 
@@ -91,23 +95,23 @@ local function claimHive()
     if hasClaimedHive() then
         return true
     end
-
     local honeycombs = workspace:FindFirstChild("Honeycombs")
     if not honeycombs then
         return false
     end
 
     for _, hive in ipairs(honeycombs:GetChildren()) do
-        if not isCurrentSession() then return false end
+        if not isActive() then return false end
         local owner = hive:FindFirstChild("Owner")
         local isUnclaimed = (owner == nil) or (owner.Value == nil) or (tostring(owner.Value) == "")
 
         if isUnclaimed then
             pcall(function()
-                local _, hrp = getCharacterParts()
-                hrp.CFrame = getHiveTargetCFrame(hive)
-                task.wait(0.4)
-
+                local _, hrp = getChar()
+                if hrp then
+                    hrp.CFrame = getHiveTargetCFrame(hive)
+                    task.wait(0.35)
+                end
                 local events = ReplicatedStorage:FindFirstChild("Events")
                 local claimEvent = events and (events:FindFirstChild("ClaimHive") or events:FindFirstChild("PlayerHiveCommand"))
                 if claimEvent and claimEvent:IsA("RemoteEvent") then
@@ -118,9 +122,9 @@ local function claimHive()
                     end
                 end
             end)
-
-            task.wait(0.8)
+            task.wait(0.6)
             if hasClaimedHive() then
+                print("[BSS] Đã nhận tổ thành công.")
                 return true
             end
         end
@@ -150,7 +154,7 @@ end
 local function queueNextServerRun()
     local queueFn = getQueueTeleportFn()
     if not queueFn then
-        warn("[BSS] Không tìm thấy hàm queue_on_teleport -> cần bật Auto-Execute của executor hoặc chạy lại thủ công.")
+        warn("[BSS] Không tìm thấy hàm queue_on_teleport.")
         return false
     end
 
@@ -177,7 +181,7 @@ local function queueNextServerRun()
                 loadstring(game:HttpGet(%q))()
             end)
             if not ok then
-                warn("[BSS] Lỗi tự chạy lại ở server mới:", err)
+                warn("[BSS] Lỗi khi tự chạy lại ở server mới:", err)
             end
         end)
     ]],
@@ -194,7 +198,7 @@ local function queueNextServerRun()
         warn("[BSS] Lỗi xếp hàng auto-execute:", err)
         return false
     end
-    print("[BSS] Đã xếp hàng tự chạy lại sau khi đổi server.")
+    print("[BSS] Đã xếp hàng tự chạy lại ở server mới.")
     return true
 end
 
@@ -211,7 +215,7 @@ local function getGuiParent()
     if okCore and coreGui then
         return coreGui
     end
-    return LocalPlayer:WaitForChild("PlayerGui")
+    return LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui")
 end
 
 local function createMenu()
@@ -334,7 +338,8 @@ local function createMenu()
     addFeatureToggle("Sprout Hop", "AutoSproutHop", 5)
 end
 
-createMenu()
+pcall(createMenu)
+print("[BSS] Script đã khởi chạy thành công.")
 
 local function isTargetToken(tokenPart)
     if not env.UseTokenFilter then
@@ -363,7 +368,11 @@ local function findActiveSprout()
     return nil
 end
 
+local hoppingNow = false
 local function serverHop()
+    if hoppingNow then return end
+    hoppingNow = true
+    print("[BSS] Đang chuẩn bị đổi server...")
     queueNextServerRun()
 
     local url = string.format(
@@ -374,17 +383,17 @@ local function serverHop()
         return game:HttpGet(url)
     end)
     if ok and res then
-        local decoded = pcall(function()
+        local parseOk, decoded = pcall(function()
             return HttpService:JSONDecode(res)
-        end) and HttpService:JSONDecode(res) or nil
-
-        if decoded and type(decoded.data) == "table" then
+        end)
+        if parseOk and decoded and type(decoded.data) == "table" then
             for _, srv in ipairs(decoded.data) do
                 if srv.id ~= JobId and tonumber(srv.playing) and tonumber(srv.maxPlayers) and srv.playing < srv.maxPlayers then
                     pcall(function()
                         TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
                     end)
                     task.wait(5)
+                    hoppingNow = false
                     return
                 end
             end
@@ -394,29 +403,27 @@ local function serverHop()
     pcall(function()
         TeleportService:Teleport(PlaceId, LocalPlayer)
     end)
+    task.wait(5)
+    hoppingNow = false
 end
 
 -- Tự claim tổ khi load script
 task.spawn(function()
     if not game:IsLoaded() then
-        game.Loaded:Wait()
+        pcall(function() game.Loaded:Wait() end)
     end
-    getCharacterParts()
     task.wait(2)
-
-    for _ = 1, 6 do
-        if not isCurrentSession() then return end
-        if claimHive() then
-            break
-        end
+    for _ = 1, 5 do
+        if not isActive() then return end
+        if claimHive() then break end
         task.wait(2)
     end
 end)
 
 -- 1. Auto Dig
 task.spawn(function()
-    while task.wait(0.12) do
-        if not isCurrentSession() then break end
+    while task.wait(0.15) do
+        if not isActive() then break end
         if env.AutoDig then
             pcall(function()
                 local char = LocalPlayer.Character
@@ -432,18 +439,18 @@ end)
 
 -- 2. Auto Collect Tokens
 task.spawn(function()
-    while task.wait(0.2) do
-        if not isCurrentSession() then break end
+    while task.wait(0.25) do
+        if not isActive() then break end
         if env.AutoCollectTokens and workspace:FindFirstChild("Collectibles") then
             pcall(function()
-                local _, hrp, hum = getCharacterParts()
+                local _, hrp, hum = getChar()
+                if not hrp or not hum then return end
+
                 for _, token in ipairs(workspace.Collectibles:GetChildren()) do
-                    if not isCurrentSession() or not env.AutoCollectTokens then
-                        break
-                    end
+                    if not isActive() or not env.AutoCollectTokens then break end
                     if token:IsA("BasePart") and token.Transparency < 0.8 then
                         local dist = (hrp.Position - token.Position).Magnitude
-                        if dist <= 70 and isTargetToken(token) then
+                        if dist <= 80 and isTargetToken(token) then
                             hum:MoveTo(token.Position)
                             task.wait(0.25)
                         end
@@ -457,7 +464,7 @@ end)
 -- 3. Auto Convert
 task.spawn(function()
     while task.wait(1) do
-        if not isCurrentSession() then break end
+        if not isActive() then break end
         if env.AutoConvert then
             pcall(function()
                 if not hasClaimedHive() then
@@ -471,9 +478,9 @@ task.spawn(function()
                     local prevCollect = env.AutoCollectTokens
                     env.AutoCollectTokens = false
 
-                    local _, hrp = getCharacterParts()
+                    local _, hrp = getChar()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-                    if spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
+                    if hrp and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
                         hrp.CFrame = spawnPos.Value * CFrame.new(0, 3, 0)
                         task.wait(1)
                         pcall(function()
@@ -487,7 +494,7 @@ task.spawn(function()
                         repeat
                             task.wait(1)
                             elapsed += 1
-                        until pollen.Value <= 0 or not env.AutoConvert or not isCurrentSession() or elapsed >= 60
+                        until pollen.Value <= 0 or not env.AutoConvert or not isActive() or elapsed >= 60
                         task.wait(2)
                     end
 
@@ -501,12 +508,12 @@ end)
 -- 4. Sprout Hop
 task.spawn(function()
     if not game:IsLoaded() then
-        game.Loaded:Wait()
+        pcall(function() game.Loaded:Wait() end)
     end
     task.wait(3)
 
     while true do
-        if not isCurrentSession() then break end
+        if not isActive() then break end
         if env.AutoSproutHop then
             if not hasClaimedHive() then
                 claimHive()
@@ -515,13 +522,15 @@ task.spawn(function()
             local sprout = findActiveSprout()
             if sprout then
                 pcall(function()
-                    local _, hrp = getCharacterParts()
-                    local targetPos = sprout:GetPivot().Position
-                    hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 5, 0))
+                    local _, hrp = getChar()
+                    if hrp then
+                        local targetPos = sprout:GetPivot().Position
+                        hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 5, 0))
+                    end
                 end)
                 repeat
                     task.wait(1)
-                until not sprout.Parent or not env.AutoSproutHop or not isCurrentSession()
+                until not sprout.Parent or not env.AutoSproutHop or not isActive()
                 task.wait(4)
             else
                 serverHop()
