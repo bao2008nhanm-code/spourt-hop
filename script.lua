@@ -4,6 +4,7 @@ local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
+local Lighting = game:GetService("Lighting")
 
 local LocalPlayer = Players.LocalPlayer
 local PlaceId = game.PlaceId
@@ -27,8 +28,12 @@ if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = false end
 
+-- FPS Boost luôn bật
+env.FPSBoost = true
+
 -- Trạng thái nội bộ
 env.__BSS_SPROUT_MODE = false
+env.__BSS_CONVERTING = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 
@@ -50,6 +55,53 @@ local TargetTokens = {
     ["3835877932"] = "Tropical Drink",
     ["1952682401"] = "Ticket"
 }
+
+local function optimizeSingleInstance(obj)
+    if not isActive() then return end
+    pcall(function()
+        if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") then
+            obj.Enabled = false
+        elseif obj:IsA("BasePart") then
+            obj.Material = Enum.Material.SmoothPlastic
+            obj.Reflectance = 0
+            if obj.Name == "Water" or obj:IsA("MeshPart") then
+                obj.CastShadow = false
+            end
+        elseif obj:IsA("Decal") or obj:IsA("Texture") then
+            local collectibles = workspace:FindFirstChild("Collectibles")
+            if not collectibles or not obj:IsDescendantOf(collectibles) then
+                obj.Transparency = 1
+            end
+        end
+    end)
+end
+
+-- FPS Boost luôn bật (giữ nguyên Decal của Collectibles để bộ lọc token hoạt động)
+local function applyAlwaysOnFPSBoost()
+    pcall(function()
+        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    end)
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 9e9
+        Lighting.Brightness = 1
+        for _, obj in ipairs(Lighting:GetChildren()) do
+            if obj:IsA("PostEffect") or obj:IsA("Atmosphere") then
+                obj.Enabled = false
+            end
+        end
+    end)
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if not isActive() then return end
+        optimizeSingleInstance(obj)
+    end
+end
+
+applyAlwaysOnFPSBoost()
+workspace.DescendantAdded:Connect(function(obj)
+    if not isActive() then return end
+    optimizeSingleInstance(obj)
+end)
 
 -- Chống AFK
 pcall(function()
@@ -101,9 +153,25 @@ local function hasClaimedHive()
     return false
 end
 
+local function getHiveClaimPad(hive)
+    local direct = hive:FindFirstChild("ClaimPad") or hive:FindFirstChild("HivePlatform") or hive:FindFirstChild("Pad") or hive:FindFirstChild("TouchPart")
+    if direct and direct:IsA("BasePart") then
+        return direct
+    end
+    for _, desc in ipairs(hive:GetDescendants()) do
+        if desc:IsA("BasePart") then
+            local lower = string.lower(desc.Name)
+            if string.find(lower, "claim") or string.find(lower, "pad") then
+                return desc
+            end
+        end
+    end
+    return nil
+end
+
 local function getHiveTargetCFrame(hive)
-    local pad = hive:FindFirstChild("ClaimPad") or hive:FindFirstChild("Pad") or hive:FindFirstChild("TouchPart")
-    if pad and pad:IsA("BasePart") then
+    local pad = getHiveClaimPad(hive)
+    if pad then
         return pad.CFrame * CFrame.new(0, 3, 0)
     end
     local pivot = hive:GetPivot()
@@ -148,13 +216,43 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
         task.wait(0.05)
     end
 
-    hrp.Anchored = oldAnchored
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
-    if hum then
-        hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+    local _, curHrp, curHum = getChar()
+    if curHrp then
+        curHrp.Anchored = oldAnchored
+        curHrp.AssemblyLinearVelocity = Vector3.zero
+        curHrp.AssemblyAngularVelocity = Vector3.zero
+    end
+    if curHum then
+        curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
     end
     return completed
+end
+
+local function fireClaimHiveRemote(hive)
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    if not events then return end
+
+    local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
+    local claimHiveEvent = events:FindFirstChild("ClaimHive")
+    local playerHiveCmd = events:FindFirstChild("PlayerHiveCommand")
+
+    pcall(function()
+        if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
+            if hiveNum then
+                claimHiveEvent:FireServer(hiveNum)
+            end
+            claimHiveEvent:FireServer(hive)
+        end
+    end)
+
+    pcall(function()
+        if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
+            if hiveNum then
+                playerHiveCmd:FireServer("ClaimHive", hiveNum)
+            end
+            playerHiveCmd:FireServer("ClaimHive", hive)
+        end
+    end)
 end
 
 local function claimHive()
@@ -169,28 +267,31 @@ local function claimHive()
     for _, hive in ipairs(honeycombs:GetChildren()) do
         if not isActive() then return false end
         local owner = hive:FindFirstChild("Owner")
-        local isUnclaimed = (owner == nil) or (owner.Value == nil) or (tostring(owner.Value) == "")
+        local ownerStr = owner and tostring(owner.Value) or ""
+        local isUnclaimed = (owner == nil) or (owner.Value == nil) or (ownerStr == "") or (ownerStr == "None")
 
         if isUnclaimed then
-            pcall(function()
-                local _, hrp, hum = getChar()
-                if hrp then
-                    tweenToCFrame(hrp, hum, getHiveTargetCFrame(hive), 65)
-                    task.wait(0.35)
+            local _, hrp, hum = getChar()
+            if hrp and hum then
+                local targetCf = getHiveTargetCFrame(hive)
+                tweenToCFrame(hrp, hum, targetCf, 70)
+                task.wait(0.25)
+
+                local _, curHrp, curHum = getChar()
+                if curHrp and curHum then
+                    curHrp.CFrame = targetCf
+                    curHrp.AssemblyLinearVelocity = Vector3.zero
+                    curHrp.AssemblyAngularVelocity = Vector3.zero
+                    curHum:MoveTo(targetCf.Position + Vector3.new(0, 0, 1))
                 end
-                local events = ReplicatedStorage:FindFirstChild("Events")
-                local claimEvent = events and (events:FindFirstChild("ClaimHive") or events:FindFirstChild("PlayerHiveCommand"))
-                if claimEvent and claimEvent:IsA("RemoteEvent") then
-                    if claimEvent.Name == "ClaimHive" then
-                        claimEvent:FireServer(hive)
-                    else
-                        claimEvent:FireServer("ClaimHive", hive)
-                    end
-                end
-            end)
-            task.wait(0.6)
+                task.wait(0.35)
+            end
+
+            fireClaimHiveRemote(hive)
+            task.wait(0.75)
+
             if hasClaimedHive() then
-                print("[BSS] Đã tween tới và nhận tổ thành công.")
+                print("[BSS] Đã tween tới và nhận tổ thành công:", tostring(hive.Name))
                 return true
             end
         end
@@ -408,7 +509,7 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công.")
+print("[BSS] Script đã khởi chạy thành công (FPS Boost: ALWAYS ON).")
 
 local function isTargetToken(tokenPart)
     if not env.UseTokenFilter then
@@ -595,8 +696,8 @@ task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
-    task.wait(2)
-    for _ = 1, 6 do
+    task.wait(2.5)
+    for _ = 1, 8 do
         if not isActive() then return end
         if claimHive() then break end
         task.wait(2)
@@ -620,11 +721,11 @@ task.spawn(function()
     end
 end)
 
--- 2. Auto Collect Tokens (khi không ở chế độ đi bộ nhặt token của Sprout)
+-- 2. Auto Collect Tokens (khi không ở chế độ đi bộ nhặt token của Sprout hoặc đang đổi mật)
 task.spawn(function()
     while task.wait(0.2) do
         if not isActive() then break end
-        if env.AutoCollectTokens and not env.__BSS_SPROUT_MODE and workspace:FindFirstChild("Collectibles") then
+        if env.AutoCollectTokens and not env.__BSS_SPROUT_MODE and not env.__BSS_CONVERTING and workspace:FindFirstChild("Collectibles") then
             pcall(function()
                 local _, hrp, hum = getChar()
                 if not hrp or not hum then return end
@@ -652,9 +753,7 @@ task.spawn(function()
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
                 local capacity = coreStats and coreStats:FindFirstChild("Capacity")
                 if pollen and capacity and pollen.Value >= capacity.Value then
-                    env.__BSS_SPROUT_MODE = true
-                    local prevCollect = env.AutoCollectTokens
-                    env.AutoCollectTokens = false
+                    env.__BSS_CONVERTING = true
 
                     local _, hrp, hum = getChar()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
@@ -676,8 +775,7 @@ task.spawn(function()
                         task.wait(2)
                     end
 
-                    env.AutoCollectTokens = prevCollect
-                    env.__BSS_SPROUT_MODE = false
+                    env.__BSS_CONVERTING = false
                 end
             end)
         end
@@ -693,7 +791,7 @@ task.spawn(function()
 
     while true do
         if not isActive() then break end
-        if env.AutoSproutHop then
+        if env.AutoSproutHop and not env.__BSS_CONVERTING then
             if not hasClaimedHive() then
                 claimHive()
             end
@@ -704,25 +802,25 @@ task.spawn(function()
                 local sproutPos = sprout:GetPivot().Position
                 local _, hrp, hum = getChar()
 
-                if hrp and hum and isActive() and env.AutoSproutHop then
+                if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                     -- Bước 1: Tween tới gần phía trên Sprout
                     local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
                     tweenToCFrame(hrp, hum, approachCFrame, 70, function()
-                        return not env.AutoSproutHop
+                        return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                     end)
 
                     -- Bước 2: Hạ xuống mặt đất gần Sprout để đi bộ nhặt token
                     local _, hrpDown, humDown = getChar()
-                    if hrpDown and humDown and isActive() and env.AutoSproutHop then
+                    if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                         local groundY = getGroundY(sproutPos)
                         tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 55, function()
-                            return not env.AutoSproutHop
+                            return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                         end)
                     end
 
                     -- Bước 3: Đi bộ nhặt token quanh Sprout cho tới khi mầm cây mất và hết token
                     local noTokenSince = os.clock()
-                    while isActive() and env.AutoSproutHop do
+                    while isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING do
                         local _, curHrp, curHum = getChar()
                         if not curHrp or not curHum then break end
 
@@ -751,3 +849,4 @@ task.spawn(function()
         task.wait(1)
     end
 end)
+```[cite: 4]
