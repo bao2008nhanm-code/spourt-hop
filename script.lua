@@ -19,10 +19,10 @@ local function isActive()
     return env.__BSS_ACTIVE_SESSION == sessionId
 end
 
--- Khởi tạo trạng thái mặc định (để mặc định true cho các tính năng chính để dễ test)
+-- Khởi tạo trạng thái mặc định
 if env.AutoDig == nil then env.AutoDig = true end
 if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
-if env.UseTokenFilter == nil then env.UseTokenFilter = false end -- Tạm để false để test nhặt mọi token gần trước; bật true khi cần lọc
+if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = false end
 
@@ -154,7 +154,7 @@ end
 local function queueNextServerRun()
     local queueFn = getQueueTeleportFn()
     if not queueFn then
-        warn("[BSS] Không tìm thấy hàm queue_on_teleport.")
+        warn("[BSS] Không tìm thấy hàm queue_on_teleport -> cần bật Auto-Execute của executor hoặc chạy lại thủ công.")
         return false
     end
 
@@ -166,6 +166,9 @@ local function queueNextServerRun()
             end
             local Players = game:GetService("Players")
             while not Players.LocalPlayer do
+                task.wait(0.25)
+            end
+            while not Players.LocalPlayer.Character do
                 task.wait(0.25)
             end
             task.wait(3)
@@ -356,6 +359,26 @@ local function isTargetToken(tokenPart)
     return false
 end
 
+local function moveToToken(hrp, hum, targetPos)
+    local deltaY = targetPos.Y - hrp.Position.Y
+    if deltaY > 3.5 then
+        hum.Jump = true
+    end
+    hum:MoveTo(targetPos)
+
+    local deadline = os.clock() + 0.8
+    while os.clock() < deadline do
+        if not isActive() or not env.AutoCollectTokens then
+            break
+        end
+        local flatDist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
+        if flatDist <= 3.5 then
+            break
+        end
+        task.wait(0.08)
+    end
+end
+
 local function findActiveSprout()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
     if sproutsFolder then
@@ -413,7 +436,7 @@ task.spawn(function()
         pcall(function() game.Loaded:Wait() end)
     end
     task.wait(2)
-    for _ = 1, 5 do
+    for _ = 1, 6 do
         if not isActive() then return end
         if claimHive() then break end
         task.wait(2)
@@ -439,7 +462,7 @@ end)
 
 -- 2. Auto Collect Tokens
 task.spawn(function()
-    while task.wait(0.25) do
+    while task.wait(0.2) do
         if not isActive() then break end
         if env.AutoCollectTokens and workspace:FindFirstChild("Collectibles") then
             pcall(function()
@@ -451,8 +474,7 @@ task.spawn(function()
                     if token:IsA("BasePart") and token.Transparency < 0.8 then
                         local dist = (hrp.Position - token.Position).Magnitude
                         if dist <= 80 and isTargetToken(token) then
-                            hum:MoveTo(token.Position)
-                            task.wait(0.25)
+                            moveToToken(hrp, hum, token.Position)
                         end
                     end
                 end
