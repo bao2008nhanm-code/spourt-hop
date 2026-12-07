@@ -123,35 +123,74 @@ local function claimHive()
     return hasClaimedHive()
 end
 
-local function queueNextServerRun()
-    local queueFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
-        or (type(queueonteleport) == "function" and queueonteleport)
-        or (type(syn) == "table" and type(syn.queue_on_teleport) == "function" and syn.queue_on_teleport)
+local function getQueueTeleportFn()
+    local candidates = {
+        queue_on_teleport,
+        queueonteleport,
+        type(getgenv) == "function" and getgenv().queue_on_teleport or nil,
+        type(getgenv) == "function" and getgenv().queueonteleport or nil,
+        type(syn) == "table" and syn.queue_on_teleport or nil,
+        type(fluxus) == "table" and fluxus.queue_on_teleport or nil,
+        type(krnl) == "table" and krnl.queue_on_teleport or nil
+    }
+    for _, fn in ipairs(candidates) do
+        if type(fn) == "function" then
+            return fn
+        end
+    end
+    return nil
+end
 
+local function queueNextServerRun()
+    local queueFn = getQueueTeleportFn()
     if not queueFn then
+        warn("[BSS] Không tìm thấy hàm queue_on_teleport -> không tự chạy lại sau khi đổi server được.")
         return false
     end
 
+    local bustUrl = SCRIPT_URL .. "?v=" .. tostring(os.time())
     local payload = string.format([[
-        local env = (type(getgenv) == "function" and getgenv()) or _G
-        env.__BSS_SCRIPT_ACTIVE = false
-        env.AutoDig = %s
-        env.AutoCollectTokens = %s
-        env.UseTokenFilter = %s
-        env.AutoConvert = %s
-        env.AutoSproutHop = %s
-        loadstring(game:HttpGet(%q))()
+        task.spawn(function()
+            if not game:IsLoaded() then
+                game.Loaded:Wait()
+            end
+            local Players = game:GetService("Players")
+            while not Players.LocalPlayer do
+                task.wait(0.25)
+            end
+            task.wait(3)
+
+            local env = (type(getgenv) == "function" and getgenv()) or _G
+            env.__BSS_SCRIPT_ACTIVE = false
+            env.AutoDig = %s
+            env.AutoCollectTokens = %s
+            env.UseTokenFilter = %s
+            env.AutoConvert = %s
+            env.AutoSproutHop = %s
+
+            local ok, err = pcall(function()
+                loadstring(game:HttpGet(%q))()
+            end)
+            if not ok then
+                warn("[BSS] Lỗi khi tự chạy lại:", err)
+            end
+        end)
     ]],
         tostring(env.AutoDig == true),
         tostring(env.AutoCollectTokens == true),
         tostring(env.UseTokenFilter == true),
         tostring(env.AutoConvert == true),
         tostring(env.AutoSproutHop == true),
-        SCRIPT_URL
+        bustUrl
     )
 
-    local ok = pcall(queueFn, payload)
-    return ok
+    local ok, err = pcall(queueFn, payload)
+    if not ok then
+        warn("[BSS] Không thể xếp hàng auto-execute:", err)
+        return false
+    end
+    print("[BSS] Đã xếp hàng tự chạy lại ở server mới.")
+    return true
 end
 
 local function getGuiParent()
@@ -344,7 +383,7 @@ local function serverHop()
     TeleportService:Teleport(PlaceId, LocalPlayer)
 end
 
--- Tự động claim tổ ngay khi load script (và thử lại nếu map tải chậm)
+-- Tự động claim tổ ngay khi load script
 task.spawn(function()
     if not game:IsLoaded() then
         game.Loaded:Wait()
