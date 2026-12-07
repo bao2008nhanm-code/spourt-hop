@@ -24,7 +24,7 @@ if env.AutoDig == nil then env.AutoDig = true end
 if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
 if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
-if env.AutoSproutHop == nil then env.AutoSproutHop = false end
+if env.AutoSproutHop == nil then env.AutoSproutHop = true end
 
 env.FPSBoost = true
 env.__BSS_SPROUT_MODE = false
@@ -153,7 +153,41 @@ local function hasClaimedHive()
     return false
 end
 
--- Tìm đúng bệ tròn claim hive của tổ (thường là Cylinder/Part có Decal hoặc nằm ngay mặt bệ của tổ)
+local function isHiveClaimedBySomeoneElse(hive)
+    local owner = hive:FindFirstChild("Owner")
+    if owner then
+        local val = owner.Value
+        if val ~= nil then
+            if typeof(val) == "Instance" and val:IsA("Player") and val ~= LocalPlayer then
+                return true
+            end
+            local str = tostring(val)
+            if str ~= "" and str ~= "None" and str ~= "nil" and str ~= LocalPlayer.Name then
+                return true
+            end
+        end
+    end
+
+    local pivotPos = hive:GetPivot().Position
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local pSpawn = plr:FindFirstChild("SpawnPos")
+            if pSpawn and typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 1 then
+                if (pSpawn.Value.Position - pivotPos).Magnitude <= 35 then
+                    return true
+                end
+            end
+            local pChar = plr.Character
+            local pHrp = pChar and pChar:FindFirstChild("HumanoidRootPart")
+            if pHrp and (pHrp.Position - pivotPos).Magnitude <= 14 then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
 local function getHiveClaimPad(hive)
     local bestPad = nil
     local bestScore = -1
@@ -211,14 +245,14 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     stopWalk(hum, hrp)
 
     local dist = (hrp.Position - targetCFrame.Position).Magnitude
-    if dist <= 4 then
+    if dist <= 3.5 then
         hrp.CFrame = targetCFrame
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
         return true
     end
 
-    local duration = math.clamp(dist / (speed or 65), 0.25, 4.5)
+    local duration = math.clamp(dist / (speed or 75), 0.15, 4.0)
     local oldAnchored = hrp.Anchored
 
     if hum then
@@ -228,7 +262,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
 
-    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
     local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
     local completed = false
 
@@ -238,7 +272,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
 
     tween:Play()
     local startClock = os.clock()
-    while not completed and (os.clock() - startClock) < (duration + 0.5) do
+    while not completed and (os.clock() - startClock) < (duration + 0.4) do
         if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
             tween:Cancel()
             break
@@ -302,35 +336,35 @@ local function claimHive()
 
     for _, hive in ipairs(honeycombs:GetChildren()) do
         if not isActive() then return false end
-        local owner = hive:FindFirstChild("Owner")
-        local ownerStr = owner and tostring(owner.Value) or ""
-        local isUnclaimed = (owner == nil) or (owner.Value == nil) or (ownerStr == "") or (ownerStr == "None")
-
-        if isUnclaimed then
+        if not isHiveClaimedBySomeoneElse(hive) then
             local targetCf = getHiveTargetCFrame(hive)
             for attempt = 1, 2 do
                 if not isActive() then return false end
+                if isHiveClaimedBySomeoneElse(hive) then
+                    break
+                end
+
                 local _, hrp, hum = getChar()
                 if hrp and hum then
-                    tweenToCFrame(hrp, hum, targetCf, 70)
-                    task.wait(0.25)
+                    tweenToCFrame(hrp, hum, targetCf, 80)
+                    task.wait(0.2)
 
                     local _, curHrp, curHum = getChar()
                     if curHrp and curHum then
-                        local offset = (attempt == 1) and Vector3.new(0.4, 0, 0) or Vector3.new(-0.4, 0, 0)
+                        local offset = (attempt == 1) and Vector3.new(0.35, 0, 0) or Vector3.new(-0.35, 0, 0)
                         curHrp.CFrame = CFrame.new(targetCf.Position + offset) * targetCf.Rotation
                         curHrp.AssemblyLinearVelocity = Vector3.zero
                         curHrp.AssemblyAngularVelocity = Vector3.zero
                         stopWalk(curHum, curHrp)
                     end
-                    task.wait(0.4)
+                    task.wait(0.3)
                 end
 
                 fireClaimHiveRemote(hive)
-                task.wait(0.8)
+                task.wait(0.75)
 
                 if hasClaimedHive() then
-                    print("[BSS] Đã claim hive thành công tại bệ:", tostring(hive.Name))
+                    print("[BSS] Đã tween và claim tổ trống thành công:", tostring(hive.Name))
                     return true
                 end
             end
@@ -549,7 +583,7 @@ local function createMenu()
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (FPS Boost: ALWAYS ON).")
+print("[BSS] Script đã khởi chạy thành công (Tween Only + FPS Boost ALWAYS ON).")
 
 local function isTargetToken(tokenPart)
     if not env.UseTokenFilter then
@@ -566,37 +600,15 @@ local function isTargetToken(tokenPart)
     return false
 end
 
-local function walkToTokenOrPos(hrp, hum, tokenPart, fallbackPos, maxWait)
+local function tweenToTokenOrPos(hrp, hum, tokenPart, fallbackPos)
     local targetPos = (tokenPart and tokenPart.Parent and tokenPart.Position) or fallbackPos
     if not targetPos then return false end
 
-    local deltaY = targetPos.Y - hrp.Position.Y
-    if deltaY > 3.5 then
-        hum.Jump = true
-    end
-    hum:MoveTo(targetPos)
-
-    local deadline = os.clock() + (maxWait or 1.2)
-    while os.clock() < deadline do
-        if not isActive() or env.__BSS_CONVERTING then
-            stopWalk(hum, hrp)
-            break
-        end
-        if tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8) then
-            stopWalk(hum, hrp)
-            return true
-        end
-        local _, curHrp, curHum = getChar()
-        if not curHrp or not curHum then break end
-        local flatDist = (Vector3.new(curHrp.Position.X, 0, curHrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
-        if flatDist <= 3.5 then
-            stopWalk(curHum, curHrp)
-            return true
-        end
-        task.wait(0.08)
-    end
-    stopWalk(hum, hrp)
-    return false
+    local yPos = getGroundY(targetPos)
+    local targetCf = CFrame.new(targetPos.X, math.max(yPos, targetPos.Y + 2.5), targetPos.Z)
+    return tweenToCFrame(hrp, hum, targetCf, 85, function()
+        return env.__BSS_CONVERTING or (tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8))
+    end)
 end
 
 local function findActiveSprout()
@@ -701,7 +713,7 @@ local function serverHop()
     if hoppingNow then return end
     hoppingNow = true
     env.__BSS_SPROUT_MODE = false
-    print("[BSS] Đang tìm server mới có chỗ trống...")
+    print("[BSS] Đang hop sang server mới có sprout...")
     queueNextServerRun()
 
     local candidates = fetchCandidateServers()
@@ -742,15 +754,24 @@ local function serverHop()
     hoppingNow = false
 end
 
+-- Khởi động: nếu đang bật Sprout Hop thì ưu tiên tìm sprout trước; có sprout mới claim hive rồi farm
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
     task.wait(2.5)
-    for _ = 1, 8 do
+
+    if env.AutoSproutHop then
+        if not findActiveSprout() then
+            serverHop()
+            return
+        end
+    end
+
+    for _ = 1, 6 do
         if not isActive() then return end
         if claimHive() then break end
-        task.wait(2)
+        task.wait(1.5)
     end
 end)
 
@@ -771,7 +792,7 @@ task.spawn(function()
     end
 end)
 
--- 2. Auto Collect Tokens (khi không ở chế độ đi bộ nhặt token của Sprout hoặc đang đổi mật)
+-- 2. Auto Collect Tokens (tween tới token khi không ở Sprout Mode hoặc đang đổi mật)
 task.spawn(function()
     while task.wait(0.2) do
         if not isActive() then break end
@@ -782,7 +803,7 @@ task.spawn(function()
 
                 local token = findNearestToken(hrp.Position, 180, false)
                 if token then
-                    walkToTokenOrPos(hrp, hum, token, token.Position, 1.4)
+                    tweenToTokenOrPos(hrp, hum, token, token.Position)
                 end
             end)
         end
@@ -808,7 +829,7 @@ task.spawn(function()
                     local _, hrp, hum = getChar()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
                     if hrp and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
-                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 65)
+                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 75)
                         task.wait(1)
                         pcall(function()
                             local events = ReplicatedStorage:FindFirstChild("Events")
@@ -832,7 +853,7 @@ task.spawn(function()
     end
 end)
 
--- 4. Sprout Hop: Tween tới sprout -> hạ xuống đi bộ nhặt token -> hết token thì sang server khác
+-- 4. Sprout Hop: Có sprout -> claim hive -> tween tới sprout -> tween nhặt token -> hết token thì hop server mới
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -842,26 +863,26 @@ task.spawn(function()
     while true do
         if not isActive() then break end
         if env.AutoSproutHop and not env.__BSS_CONVERTING then
-            if not hasClaimedHive() then
-                claimHive()
-            end
-
             local sprout = findActiveSprout()
             if sprout then
+                if not hasClaimedHive() then
+                    claimHive()
+                end
+
                 env.__BSS_SPROUT_MODE = true
                 local sproutPos = sprout:GetPivot().Position
                 local _, hrp, hum = getChar()
 
                 if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                     local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
-                    tweenToCFrame(hrp, hum, approachCFrame, 70, function()
+                    tweenToCFrame(hrp, hum, approachCFrame, 80, function()
                         return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                     end)
 
                     local _, hrpDown, humDown = getChar()
                     if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                         local groundY = getGroundY(sproutPos)
-                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 55, function()
+                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 70, function()
                             return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                         end)
                     end
@@ -876,7 +897,7 @@ task.spawn(function()
 
                         if token then
                             noTokenSince = os.clock()
-                            walkToTokenOrPos(curHrp, curHum, token, token.Position, 1.3)
+                            tweenToTokenOrPos(curHrp, curHum, token, token.Position)
                         else
                             stopWalk(curHum, curHrp)
                             if (not sprout.Parent) and (os.clock() - noTokenSince >= 4) then
