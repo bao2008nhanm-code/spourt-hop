@@ -340,26 +340,30 @@ end
 
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-    if spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
+    if spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 5 then
         return true
     end
+
     local honeycombs = workspace:FindFirstChild("Honeycombs")
     if honeycombs then
         for _, hive in ipairs(honeycombs:GetChildren()) do
-            local owner = hive:FindFirstChild("Owner")
-            if owner and owner.Value == LocalPlayer then
-                return true
+            for _, tagName in ipairs({ "Owner", "Player", "ClaimedBy" }) do
+                local tag = hive:FindFirstChild(tagName)
+                if tag and (tag.Value == LocalPlayer or tostring(tag.Value) == LocalPlayer.Name) then
+                    return true
+                end
             end
         end
     end
+
     return false
 end
 
 local function isHiveClaimedBySomeoneElse(hive)
-    local owner = hive:FindFirstChild("Owner")
-    if owner then
-        local val = owner.Value
-        if val ~= nil then
+    for _, tagName in ipairs({ "Owner", "Player", "ClaimedBy" }) do
+        local obj = hive:FindFirstChild(tagName)
+        if obj and obj.Value ~= nil then
+            local val = obj.Value
             if typeof(val) == "Instance" and val:IsA("Player") and val ~= LocalPlayer then
                 return true
             end
@@ -374,15 +378,10 @@ local function isHiveClaimedBySomeoneElse(hive)
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local pSpawn = plr:FindFirstChild("SpawnPos")
-            if pSpawn and typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 1 then
+            if pSpawn and typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 5 then
                 if (pSpawn.Value.Position - pivotPos).Magnitude <= 35 then
                     return true
                 end
-            end
-            local pChar = plr.Character
-            local pHrp = pChar and pChar:FindFirstChild("HumanoidRootPart")
-            if pHrp and (pHrp.Position - pivotPos).Magnitude <= 14 then
-                return true
             end
         end
     end
@@ -398,25 +397,22 @@ local function getHiveClaimPad(hive)
         if desc:IsA("BasePart") then
             local score = 0
             local nameLower = string.lower(desc.Name)
-            local hasDecal = false
+
             for _, ch in ipairs(desc:GetChildren()) do
                 if ch:IsA("Decal") or ch:IsA("Texture") then
-                    hasDecal = true
+                    score += 12
                     break
                 end
             end
 
-            if hasDecal then
-                score += 10
-            end
             if desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder then
+                score += 9
+            end
+            if string.find(nameLower, "pad") or string.find(nameLower, "claim") or string.find(nameLower, "circle") or string.find(nameLower, "plate") then
                 score += 8
             end
-            if string.find(nameLower, "pad") or string.find(nameLower, "claim") or string.find(nameLower, "platform") or string.find(nameLower, "circle") then
-                score += 6
-            end
-            if desc.Size.X >= 4 and desc.Size.Z >= 4 then
-                score += 3
+            if desc.Size.X >= 3 and desc.Size.Z >= 3 and desc.Size.Y <= 5 then
+                score += 4
             end
 
             if score > bestScore then
@@ -426,20 +422,17 @@ local function getHiveClaimPad(hive)
         end
     end
 
-    if bestPad and bestScore > 0 then
-        return bestPad
-    end
-    return nil
+    return bestScore > 0 and bestPad or nil
 end
 
 local function getHiveTargetCFrame(hive)
     local pad = getHiveClaimPad(hive)
     if pad then
-        local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.2
+        local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.0
         return CFrame.new(pad.Position.X, topY, pad.Position.Z)
     end
     local pivot = hive:GetPivot()
-    return pivot * CFrame.new(0, 3, 10)
+    return pivot * CFrame.new(0, 3, 9)
 end
 
 local function fireClaimHiveRemote(hive)
@@ -456,6 +449,7 @@ local function fireClaimHiveRemote(hive)
                 claimHiveEvent:FireServer(hiveNum)
             end
             claimHiveEvent:FireServer(hive)
+            claimHiveEvent:FireServer()
         end
     end)
 
@@ -465,6 +459,7 @@ local function fireClaimHiveRemote(hive)
                 playerHiveCmd:FireServer("ClaimHive", hiveNum)
             end
             playerHiveCmd:FireServer("ClaimHive", hive)
+            playerHiveCmd:FireServer("ClaimHive")
         end
     end)
 end
@@ -473,8 +468,10 @@ local function claimHive()
     if hasClaimedHive() then
         return true
     end
+
     local honeycombs = workspace:FindFirstChild("Honeycombs")
     if not honeycombs then
+        warn("[BSS] Không tìm thấy workspace.Honeycombs")
         return false
     end
 
@@ -482,39 +479,41 @@ local function claimHive()
         if not isActive() then return false end
         if not isHiveClaimedBySomeoneElse(hive) then
             local targetCf = getHiveTargetCFrame(hive)
+
             for attempt = 1, 2 do
                 if not isActive() then return false end
-                if isHiveClaimedBySomeoneElse(hive) then
-                    break
-                end
+                if hasClaimedHive() then return true end
+                if isHiveClaimedBySomeoneElse(hive) then break end
 
                 local _, hrp, hum = getChar()
                 if hrp and hum then
                     tweenToCFrame(hrp, hum, targetCf, 95)
-                    task.wait(0.15)
+                    task.wait(0.25)
 
                     local _, curHrp, curHum = getChar()
                     if curHrp and curHum then
-                        local offset = (attempt == 1) and Vector3.new(0.35, 0, 0) or Vector3.new(-0.35, 0, 0)
-                        curHrp.CFrame = CFrame.new(targetCf.Position + offset) * targetCf.Rotation
+                        local nudge = (attempt == 1) and Vector3.new(0.25, 0, 0) or Vector3.new(-0.25, 0, 0)
+                        curHrp.CFrame = CFrame.new(targetCf.Position + nudge) * targetCf.Rotation
                         curHrp.AssemblyLinearVelocity = Vector3.zero
                         curHrp.AssemblyAngularVelocity = Vector3.zero
                         stopWalk(curHum, curHrp)
                     end
-                    task.wait(0.25)
+
+                    task.wait(0.5)
                 end
 
                 fireClaimHiveRemote(hive)
-                task.wait(0.65)
+                task.wait(0.85)
 
                 if hasClaimedHive() then
-                    print("[BSS] Đã claim hive:", tostring(hive.Name))
+                    print("[BSS] Đã claim hive thành công:", tostring(hive.Name))
                     return true
                 end
             end
         end
     end
 
+    warn("[BSS] Chưa claim được hive nào trong lượt này.")
     return hasClaimedHive()
 end
 
@@ -522,13 +521,21 @@ local function ensureClaimedHiveBeforeMove()
     if hasClaimedHive() then
         return true
     end
-    for _ = 1, 8 do
+
+    local deadline = os.clock() + 5
+    while os.clock() < deadline and not workspace:FindFirstChild("Honeycombs") do
+        if not isActive() then return false end
+        task.wait(0.25)
+    end
+
+    for _ = 1, 6 do
         if not isActive() then return false end
         if claimHive() then
             return true
         end
         task.wait(0.8)
     end
+
     return hasClaimedHive()
 end
 
@@ -983,7 +990,6 @@ local function serverHop(forceSearch)
             return
         end
 
-        -- Nếu là MAIN_1 và đang bật AutoJoinFound thì ưu tiên join server có sprout vừa báo về
         if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
             local sig = readLatestSproutSignal()
             if sig then
@@ -1049,7 +1055,6 @@ local function onSproutDetected(sprout)
     end
     publishSproutSignal(pos)
 
-    -- Nếu KeepSearching = true (ví dụ MAIN_2), báo JobId xong thì tiếp tục hop tìm tiếp
     if env.KeepSearching and not env.__BSS_SPROUT_MODE then
         env.__BSS_HOPPING = false
         serverHop(true)
@@ -1060,7 +1065,6 @@ local function onSproutDetected(sprout)
     return false
 end
 
--- Lắng nghe sprout xuất hiện tức thì trong workspace.Sprouts
 local function bindSproutListener()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
     if sproutsFolder then
@@ -1086,7 +1090,6 @@ workspace.ChildAdded:Connect(function(child)
     end
 end)
 
--- Duy trì WalkSpeed liên tục theo env.WalkSpeed
 task.spawn(function()
     while task.wait(0.25) do
         if not isActive() then break end
@@ -1095,7 +1098,6 @@ task.spawn(function()
     end
 end)
 
--- 1. Auto Dig
 task.spawn(function()
     while task.wait(0.15) do
         if not isActive() then break end
@@ -1112,7 +1114,6 @@ task.spawn(function()
     end
 end)
 
--- 2. Auto Convert
 task.spawn(function()
     while task.wait(1) do
         if not isActive() then break end
@@ -1152,7 +1153,6 @@ task.spawn(function()
     end
 end)
 
--- 3. Luồng chính: Phối hợp 2 acc -> Tween claim hive -> Tween tới sprout -> Chạy bộ farm & loot token cần thiết
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -1176,7 +1176,6 @@ task.spawn(function()
                 while os.clock() < waitDeadline do
                     if not isActive() or not env.AutoSproutHop then break end
 
-                    -- Nếu là acc nhận join (MAIN_1) và chưa ở server có sprout -> kiểm tra tín hiệu từ acc kia
                     if env.AutoJoinFound and not env.__BSS_HOPPING then
                         local sig = readLatestSproutSignal()
                         if sig then
@@ -1200,18 +1199,15 @@ task.spawn(function()
                 continue
             end
 
-            -- Đã thấy sprout ở server hiện tại
             env.__BSS_SPROUT_SPOTTED = true
             publishSproutSignal(sprout:GetPivot().Position)
 
-            -- Nếu acc được cấu hình KeepSearching = true (như MAIN_2) thì báo xong hop đi tìm tiếp
             if env.KeepSearching and not env.__BSS_SPROUT_MODE then
                 serverHop(true)
                 task.wait(0.5)
                 continue
             end
 
-            -- Tween claim hive xong mới tween tới sprout
             local claimed = ensureClaimedHiveBeforeMove()
             if not claimed then
                 task.wait(0.8)
@@ -1223,7 +1219,6 @@ task.spawn(function()
             local _, hrp, hum = getChar()
 
             if hrp and hum then
-                -- Tween tới chỗ sprout
                 tweenToCFrame(hrp, hum, CFrame.new(sproutPos + Vector3.new(0, 3, 4)), 95, function()
                     return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                 end)
@@ -1236,7 +1231,6 @@ task.spawn(function()
                     if not curHrp or not curHum then break end
 
                     local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
-                    -- Chạy bộ loot token cần thiết quanh sprout
                     local token = (env.AutoCollectTokens ~= false) and findNearestSproutToken(currentSproutPos, 55) or nil
 
                     if token then
@@ -1245,7 +1239,6 @@ task.spawn(function()
                             return (not env.AutoSproutHop) or env.__BSS_CONVERTING or (not token.Parent) or token.Transparency >= 0.8
                         end)
                     elseif sprout.Parent then
-                        -- Chạy bộ quanh chỗ sprout để farm
                         local offset = farmOffsets[farmStep]
                         farmStep = (farmStep % #farmOffsets) + 1
                         runToPos(curHrp, curHum, currentSproutPos + offset, 3, function()
