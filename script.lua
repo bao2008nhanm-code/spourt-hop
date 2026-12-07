@@ -25,6 +25,7 @@ if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
 if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = true end
+if type(env.WalkSpeed) ~= "number" then env.WalkSpeed = 90 end
 
 env.FPSBoost = true
 env.__BSS_SPROUT_MODE = false
@@ -32,7 +33,7 @@ env.__BSS_CONVERTING = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 
--- Danh sách token có giá trị (đã loại Honey Token và các token rác)
+-- Danh sách token có giá trị (đã loại Honey Token và token rác)
 local TargetTokens = {
     ["1629547638"] = "Token Link",
     ["2028574353"] = "Treat",
@@ -114,6 +115,17 @@ local function getChar()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
     return char, hrp, hum
+end
+
+local function applyWalkSpeedToHum(hum)
+    if hum and hum.Parent then
+        local desiredSpeed = math.clamp(tonumber(env.WalkSpeed) or 90, 16, 150)
+        pcall(function()
+            if hum.WalkSpeed ~= desiredSpeed then
+                hum.WalkSpeed = desiredSpeed
+            end
+        end)
+    end
 end
 
 local function stopWalk(hum, hrp)
@@ -244,6 +256,7 @@ end
 local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     if not hrp or not targetCFrame then return false end
     stopWalk(hum, hrp)
+    applyWalkSpeedToHum(hum)
 
     local dist = (hrp.Position - targetCFrame.Position).Magnitude
     if dist <= 3.5 then
@@ -253,7 +266,8 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
         return true
     end
 
-    local duration = math.clamp(dist / (speed or 75), 0.15, 4.0)
+    local effectiveSpeed = math.max(speed or 90, (tonumber(env.WalkSpeed) or 90) * 1.5)
+    local duration = math.clamp(dist / effectiveSpeed, 0.12, 3.5)
     local oldAnchored = hrp.Anchored
 
     if hum then
@@ -289,6 +303,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     end
     if curHum then
         curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        applyWalkSpeedToHum(curHum)
         stopWalk(curHum, curHrp)
     end
 
@@ -347,7 +362,7 @@ local function claimHive()
 
                 local _, hrp, hum = getChar()
                 if hrp and hum then
-                    tweenToCFrame(hrp, hum, targetCf, 80)
+                    tweenToCFrame(hrp, hum, targetCf, 95)
                     task.wait(0.2)
 
                     local _, curHrp, curHum = getChar()
@@ -365,13 +380,27 @@ local function claimHive()
                 task.wait(0.75)
 
                 if hasClaimedHive() then
-                    print("[BSS] Đã tween và claim tổ trống thành công:", tostring(hive.Name))
+                    print("[BSS] Đã claim hive thành công:", tostring(hive.Name))
                     return true
                 end
             end
         end
     end
 
+    return hasClaimedHive()
+end
+
+local function ensureClaimedHiveBeforeMove()
+    if hasClaimedHive() then
+        return true
+    end
+    for _ = 1, 8 do
+        if not isActive() then return false end
+        if claimHive() then
+            return true
+        end
+        task.wait(1)
+    end
     return hasClaimedHive()
 end
 
@@ -421,6 +450,7 @@ local function queueNextServerRun()
             g.UseTokenFilter = %s
             g.AutoConvert = %s
             g.AutoSproutHop = %s
+            g.WalkSpeed = %s
 
             local ok, err = pcall(function()
                 loadstring(game:HttpGet(%q))()
@@ -435,6 +465,7 @@ local function queueNextServerRun()
         tostring(env.UseTokenFilter == true),
         tostring(env.AutoConvert == true),
         tostring(env.AutoSproutHop == true),
+        tostring(tonumber(env.WalkSpeed) or 90),
         bustUrl
     )
 
@@ -470,7 +501,7 @@ local function createMenu()
         oldGui:Destroy()
     end
 
-    local fullHeight = 255
+    local fullHeight = 297
 
     local screenGui = Instance.new("ScreenGui")
     screenGui.Name = "BSS_Helper_Menu"
@@ -581,10 +612,77 @@ local function createMenu()
     addFeatureToggle("Token Filter", "UseTokenFilter", 3)
     addFeatureToggle("Auto Convert", "AutoConvert", 4)
     addFeatureToggle("Sprout Hop", "AutoSproutHop", 5)
+
+    local speedRow = Instance.new("Frame")
+    speedRow.Size = UDim2.new(1, 0, 0, 30)
+    speedRow.LayoutOrder = 6
+    speedRow.BackgroundColor3 = Color3.fromRGB(45, 49, 64)
+    speedRow.BorderSizePixel = 0
+    speedRow.Parent = listContainer
+
+    local speedCorner = Instance.new("UICorner")
+    speedCorner.CornerRadius = UDim.new(0, 6)
+    speedCorner.Parent = speedRow
+
+    local minusBtn = Instance.new("TextButton")
+    minusBtn.Size = UDim2.new(0, 34, 1, 0)
+    minusBtn.Position = UDim2.new(0, 0, 0, 0)
+    minusBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 56)
+    minusBtn.Text = "-"
+    minusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    minusBtn.TextSize = 15
+    minusBtn.Font = Enum.Font.GothamBold
+    minusBtn.Parent = speedRow
+
+    local minusCorner = Instance.new("UICorner")
+    minusCorner.CornerRadius = UDim.new(0, 6)
+    minusCorner.Parent = minusBtn
+
+    local speedLabel = Instance.new("TextLabel")
+    speedLabel.Size = UDim2.new(1, -68, 1, 0)
+    speedLabel.Position = UDim2.new(0, 34, 0, 0)
+    speedLabel.BackgroundTransparency = 1
+    speedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    speedLabel.TextSize = 12
+    speedLabel.Font = Enum.Font.GothamSemibold
+    speedLabel.Parent = speedRow
+
+    local plusBtn = Instance.new("TextButton")
+    plusBtn.Size = UDim2.new(0, 34, 1, 0)
+    plusBtn.Position = UDim2.new(1, -34, 0, 0)
+    plusBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
+    plusBtn.Text = "+"
+    plusBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    plusBtn.TextSize = 15
+    plusBtn.Font = Enum.Font.GothamBold
+    plusBtn.Parent = speedRow
+
+    local plusCorner = Instance.new("UICorner")
+    plusCorner.CornerRadius = UDim.new(0, 6)
+    plusCorner.Parent = plusBtn
+
+    local function refreshSpeed()
+        env.WalkSpeed = math.clamp(tonumber(env.WalkSpeed) or 90, 16, 150)
+        speedLabel.Text = "Walk Speed: " .. tostring(env.WalkSpeed)
+        local _, _, hum = getChar()
+        applyWalkSpeedToHum(hum)
+    end
+
+    refreshSpeed()
+
+    minusBtn.MouseButton1Click:Connect(function()
+        env.WalkSpeed = (tonumber(env.WalkSpeed) or 90) - 5
+        refreshSpeed()
+    end)
+
+    plusBtn.MouseButton1Click:Connect(function()
+        env.WalkSpeed = (tonumber(env.WalkSpeed) or 90) + 5
+        refreshSpeed()
+    end)
 end
 
 pcall(createMenu)
-print("[BSS] Script đã khởi chạy thành công (Chỉ nhặt token Sprout + Lọc token rác + FPS Boost ALWAYS ON).")
+print("[BSS] Script đã khởi chạy thành công (Walk Speed mặc định: 90).")
 
 -- Luôn lọc chặt theo TargetTokens để bỏ qua token rác và Honey Token
 local function isTargetToken(tokenPart)
@@ -608,7 +706,7 @@ local function tweenToTokenOrPos(hrp, hum, tokenPart, fallbackPos)
 
     local yPos = getGroundY(targetPos)
     local targetCf = CFrame.new(targetPos.X, math.max(yPos, targetPos.Y + 2.5), targetPos.Z)
-    return tweenToCFrame(hrp, hum, targetCf, 85, function()
+    return tweenToCFrame(hrp, hum, targetCf, 95, function()
         return env.__BSS_CONVERTING or (not env.__BSS_SPROUT_MODE) or (tokenPart and (not tokenPart.Parent or tokenPart.Transparency >= 0.8))
     end)
 end
@@ -754,7 +852,16 @@ local function serverHop()
     hoppingNow = false
 end
 
--- Khởi động: nếu đang bật Sprout Hop thì ưu tiên tìm sprout trước; có sprout mới claim hive rồi farm
+-- Duy trì WalkSpeed liên tục theo env.WalkSpeed
+task.spawn(function()
+    while task.wait(0.25) do
+        if not isActive() then break end
+        local _, _, hum = getChar()
+        applyWalkSpeedToHum(hum)
+    end
+end)
+
+-- Khởi động: nếu bật Sprout Hop thì tìm server có sprout trước; có sprout rồi mới claim hive
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -768,14 +875,10 @@ task.spawn(function()
         end
     end
 
-    for _ = 1, 6 do
-        if not isActive() then return end
-        if claimHive() then break end
-        task.wait(1.5)
-    end
+    ensureClaimedHiveBeforeMove()
 end)
 
--- 1. Auto Dig (đập khi đang ở sprout hoặc khi AutoDig bật)
+-- 1. Auto Dig
 task.spawn(function()
     while task.wait(0.15) do
         if not isActive() then break end
@@ -798,20 +901,17 @@ task.spawn(function()
         if not isActive() then break end
         if env.AutoConvert then
             pcall(function()
-                if not hasClaimedHive() then
-                    claimHive()
-                end
-
                 local coreStats = LocalPlayer:FindFirstChild("CoreStats")
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
                 local capacity = coreStats and coreStats:FindFirstChild("Capacity")
                 if pollen and capacity and pollen.Value >= capacity.Value then
                     env.__BSS_CONVERTING = true
+                    ensureClaimedHiveBeforeMove()
 
                     local _, hrp, hum = getChar()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
                     if hrp and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
-                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 75)
+                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 90)
                         task.wait(1)
                         pcall(function()
                             local events = ReplicatedStorage:FindFirstChild("Events")
@@ -835,20 +935,29 @@ task.spawn(function()
     end
 end)
 
--- 3. Sprout Hop: Có sprout -> claim hive -> tween tới sprout -> chỉ nhặt token mục tiêu quanh sprout -> hết thì hop server mới
+-- 3. Sprout Hop: Có sprout -> claim hive xong mới tween tới sprout -> tween farm & nhặt token mục tiêu -> hết thì hop server mới
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
     task.wait(3)
 
+    local farmOffsets = {
+        Vector3.new(6, 0, 6),
+        Vector3.new(-6, 0, 6),
+        Vector3.new(-6, 0, -6),
+        Vector3.new(6, 0, -6)
+    }
+
     while true do
         if not isActive() then break end
         if env.AutoSproutHop and not env.__BSS_CONVERTING then
             local sprout = findActiveSprout()
             if sprout then
-                if not hasClaimedHive() then
-                    claimHive()
+                local claimed = ensureClaimedHiveBeforeMove()
+                if not claimed then
+                    task.wait(1.5)
+                    continue
                 end
 
                 env.__BSS_SPROUT_MODE = true
@@ -857,19 +966,20 @@ task.spawn(function()
 
                 if hrp and hum and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                     local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
-                    tweenToCFrame(hrp, hum, approachCFrame, 80, function()
+                    tweenToCFrame(hrp, hum, approachCFrame, 95, function()
                         return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                     end)
 
                     local _, hrpDown, humDown = getChar()
                     if hrpDown and humDown and isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING then
                         local groundY = getGroundY(sproutPos)
-                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 70, function()
+                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 90, function()
                             return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                         end)
                     end
 
                     local noTokenSince = os.clock()
+                    local farmStep = 1
                     while isActive() and env.AutoSproutHop and not env.__BSS_CONVERTING do
                         local _, curHrp, curHum = getChar()
                         if not curHrp or not curHum then break end
@@ -881,13 +991,24 @@ task.spawn(function()
                             noTokenSince = os.clock()
                             tweenToTokenOrPos(curHrp, curHum, token, token.Position)
                         else
-                            stopWalk(curHum, curHrp)
-                            if (not sprout.Parent) and (os.clock() - noTokenSince >= 4) then
-                                env.__BSS_SPROUT_MODE = false
-                                serverHop()
-                                break
+                            if sprout.Parent then
+                                local offset = farmOffsets[farmStep]
+                                farmStep = (farmStep % #farmOffsets) + 1
+                                local farmPos = currentSproutPos + offset
+                                local farmY = getGroundY(farmPos)
+                                tweenToCFrame(curHrp, curHum, CFrame.new(farmPos.X, farmY, farmPos.Z), 90, function()
+                                    return (not env.AutoSproutHop) or env.__BSS_CONVERTING
+                                end)
+                                task.wait(0.25)
+                            else
+                                stopWalk(curHum, curHrp)
+                                if os.clock() - noTokenSince >= 4 then
+                                    env.__BSS_SPROUT_MODE = false
+                                    serverHop()
+                                    break
+                                end
+                                task.wait(0.4)
                             end
-                            task.wait(0.4)
                         end
                     end
                 end
