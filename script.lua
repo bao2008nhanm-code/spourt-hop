@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
 
 local LocalPlayer = Players.LocalPlayer
@@ -25,6 +26,9 @@ if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
 if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = false end
+
+-- Trạng thái nội bộ để Auto Tokens nhường quyền ưu tiên khi đang xử lý Sprout
+env.__BSS_SPROUT_MODE = false
 
 local TargetTokens = {
     ["1629547638"] = "Token Link",
@@ -63,6 +67,19 @@ local function getChar()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
     return char, hrp, hum
+end
+
+local function getGroundY(pos)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    if LocalPlayer.Character then
+        params.FilterDescendantsInstances = { LocalPlayer.Character }
+    end
+    local result = workspace:Raycast(pos + Vector3.new(0, 15, 0), Vector3.new(0, -60, 0), params)
+    if result then
+        return result.Position.Y + 3
+    end
+    return pos.Y
 end
 
 local function hasClaimedHive()
@@ -359,24 +376,68 @@ local function isTargetToken(tokenPart)
     return false
 end
 
-local function moveToToken(hrp, hum, targetPos)
+local function walkToPosition(hrp, hum, targetPos, maxWait)
     local deltaY = targetPos.Y - hrp.Position.Y
     if deltaY > 3.5 then
         hum.Jump = true
     end
     hum:MoveTo(targetPos)
 
-    local deadline = os.clock() + 0.8
+    local deadline = os.clock() + (maxWait or 1.0)
     while os.clock() < deadline do
-        if not isActive() or not env.AutoCollectTokens then
-            break
-        end
-        local flatDist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
+        if not isActive() then break end
+        local _, curHrp, curHum = getChar()
+        if not curHrp or not curHum then break end
+        local flatDist = (Vector3.new(curHrp.Position.X, 0, curHrp.Position.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
         if flatDist <= 3.5 then
-            break
+            return true
         end
         task.wait(0.08)
     end
+    return false
+end
+
+local function tweenToCFrame(hrp, hum, targetCFrame, speed)
+    if not hrp or not targetCFrame then return false end
+    local dist = (hrp.Position - targetCFrame.Position).Magnitude
+    if dist <= 4 then
+        hrp.CFrame = targetCFrame
+        return true
+    end
+
+    local duration = math.clamp(dist / (speed or 65), 0.25, 4.5)
+    local oldAnchored = hrp.Anchored
+    local oldGravity = workspace.Gravity
+
+    if hum then
+        hum:ChangeState(Enum.HumanoidStateType.Physics)
+    end
+    hrp.Anchored = false
+
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+    local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
+    local completed = false
+
+    tween.Completed:Connect(function()
+        completed = true
+    end)
+
+    tween:Play()
+    local startClock = os.clock()
+    while not completed and (os.clock() - startClock) < (duration + 0.5) do
+        if not isActive() or not env.AutoSproutHop then
+            tween:Cancel()
+            break
+        end
+        task.wait(0.05)
+    end
+
+    hrp.Anchored = oldAnchored
+    workspace.Gravity = oldGravity
+    if hum then
+        hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end
+    return completed
 end
 
 local function findActiveSprout()
@@ -391,11 +452,35 @@ local function findActiveSprout()
     return nil
 end
 
+local function findNearestToken(centerPos, maxRadius, ignoreFilter)
+    local collectibles = workspace:FindFirstChild("Collectibles")
+    if not collectibles then return nil end
+
+    local bestToken = nil
+    local bestDist = maxRadius or 60
+
+    for _, token in ipairs(collectibles:GetChildren()) do
+        if token:IsA("BasePart") and token.Transparency < 0.8 then
+            local allowed = ignoreFilter and true or isTargetToken(token)
+            if allowed then
+                local dist = (token.Position - centerPos).Magnitude
+                if dist <= bestDist then
+                    bestDist = dist
+                    bestToken = token
+                end
+            end
+        end
+    end
+
+    return bestToken
+end
+
 local hoppingNow = false
 local function serverHop()
     if hoppingNow then return end
     hoppingNow = true
-    print("[BSS] Đang chuẩn bị đổi server...")
+    env.__BSS_SPROUT_MODE = false
+    print("[BSS] Đã hết token/mầm cây, đang chuyển sang server khác...")
     queueNextServerRun()
 
     local url = string.format(
@@ -460,23 +545,18 @@ task.spawn(function()
     end
 end)
 
--- 2. Auto Collect Tokens
+-- 2. Auto Collect Tokens (khi không ở chế độ đi bộ nhặt token của Sprout)
 task.spawn(function()
     while task.wait(0.2) do
         if not isActive() then break end
-        if env.AutoCollectTokens and workspace:FindFirstChild("Collectibles") then
+        if env.AutoCollectTokens and not env.__BSS_SPROUT_MODE and workspace:FindFirstChild("Collectibles") then
             pcall(function()
                 local _, hrp, hum = getChar()
                 if not hrp or not hum then return end
 
-                for _, token in ipairs(workspace.Collectibles:GetChildren()) do
-                    if not isActive() or not env.AutoCollectTokens then break end
-                    if token:IsA("BasePart") and token.Transparency < 0.8 then
-                        local dist = (hrp.Position - token.Position).Magnitude
-                        if dist <= 80 and isTargetToken(token) then
-                            moveToToken(hrp, hum, token.Position)
-                        end
-                    end
+                local token = findNearestToken(hrp.Position, 80, false)
+                if token then
+                    walkToPosition(hrp, hum, token.Position, 0.9)
                 end
             end)
         end
@@ -497,6 +577,7 @@ task.spawn(function()
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
                 local capacity = coreStats and coreStats:FindFirstChild("Capacity")
                 if pollen and capacity and pollen.Value >= capacity.Value then
+                    env.__BSS_SPROUT_MODE = true
                     local prevCollect = env.AutoCollectTokens
                     env.AutoCollectTokens = false
 
@@ -521,13 +602,14 @@ task.spawn(function()
                     end
 
                     env.AutoCollectTokens = prevCollect
+                    env.__BSS_SPROUT_MODE = false
                 end
             end)
         end
     end
 end)
 
--- 4. Sprout Hop
+-- 4. Sprout Hop: Tween tới sprout -> hạ xuống đi bộ nhặt token -> hết token thì sang server khác
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -543,20 +625,48 @@ task.spawn(function()
 
             local sprout = findActiveSprout()
             if sprout then
-                pcall(function()
-                    local _, hrp = getChar()
-                    if hrp then
-                        local targetPos = sprout:GetPivot().Position
-                        hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 5, 0))
+                env.__BSS_SPROUT_MODE = true
+                local sproutPos = sprout:GetPivot().Position
+                local _, hrp, hum = getChar()
+
+                if hrp and hum then
+                    -- Bước 1: Tween tới gần phía trên Sprout
+                    local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
+                    tweenToCFrame(hrp, hum, approachCFrame, 70)
+
+                    -- Bước 2: Hạ xuống mặt đất gần Sprout để đi bộ nhặt token
+                    local _, hrpDown, humDown = getChar()
+                    if hrpDown and humDown then
+                        local groundY = getGroundY(sproutPos)
+                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 55)
                     end
-                end)
-                repeat
-                    task.wait(1)
-                until not sprout.Parent or not env.AutoSproutHop or not isActive()
-                task.wait(4)
+
+                    -- Bước 3: Đi bộ nhặt token quanh Sprout cho tới khi mầm cây mất và hết token
+                    local noTokenSince = os.clock()
+                    while isActive() and env.AutoSproutHop do
+                        local _, curHrp, curHum = getChar()
+                        if not curHrp or not curHum then break end
+
+                        local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
+                        local token = findNearestToken(currentSproutPos, 55, false)
+
+                        if token then
+                            noTokenSince = os.clock()
+                            walkToPosition(curHrp, curHum, token.Position, 1.1)
+                        else
+                            if (not sprout.Parent) and (os.clock() - noTokenSince >= 4) then
+                                env.__BSS_SPROUT_MODE = false
+                                serverHop()
+                                break
+                            end
+                            task.wait(0.5)
+                        end
+                    end
+                end
+                env.__BSS_SPROUT_MODE = false
             else
                 serverHop()
-                break
+                task.wait(2)
             end
         end
         task.wait(1)
