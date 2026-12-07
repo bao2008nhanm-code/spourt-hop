@@ -8,14 +8,14 @@ local LocalPlayer = Players.LocalPlayer
 local PlaceId = game.PlaceId
 local JobId = game.JobId
 
--- Trạng thái mặc định của các tính năng
-getgenv().AutoDig = true
-getgenv().AutoCollectTokens = true
-getgenv().UseTokenFilter = true
-getgenv().AutoConvert = true
-getgenv().AutoSproutHop = false -- Mặc định tắt để tránh nhảy server ngay khi mới mở menu
+local env = (type(getgenv) == "function" and getgenv()) or _G
 
--- Danh sách Token cần lọc (Texture ID)
+env.AutoDig = env.AutoDig ~= nil and env.AutoDig or true
+env.AutoCollectTokens = env.AutoCollectTokens ~= nil and env.AutoCollectTokens or true
+env.UseTokenFilter = env.UseTokenFilter ~= nil and env.UseTokenFilter or true
+env.AutoConvert = env.AutoConvert ~= nil and env.AutoConvert or true
+env.AutoSproutHop = env.AutoSproutHop ~= nil and env.AutoSproutHop or false
+
 local TargetTokens = {
     ["1629547638"] = "Token Link",
     ["1472135114"] = "Honey Token",
@@ -35,18 +35,32 @@ local TargetTokens = {
     ["1952682401"] = "Ticket"
 }
 
--- Chống AFK
 LocalPlayer.Idled:Connect(function()
-    VirtualUser:CaptureController()
-    VirtualUser:ClickButton2(Vector2.new())
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
 end)
 
--- ==========================================
--- TẠO MENU ĐIỀU KHIỂN (GUI)
--- ==========================================
+local function getGuiParent()
+    if type(gethui) == "function" then
+        local ok, ui = pcall(gethui)
+        if ok and ui then
+            return ui
+        end
+    end
+    local okCore, coreGui = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if okCore and coreGui then
+        return coreGui
+    end
+    return LocalPlayer:WaitForChild("PlayerGui")
+end
+
 local function createMenu()
-    local playerGui = LocalPlayer:WaitForChild("PlayerGui")
-    local oldGui = playerGui:FindFirstChild("BSS_Helper_Menu")
+    local parent = getGuiParent()
+    local oldGui = parent:FindFirstChild("BSS_Helper_Menu")
     if oldGui then
         oldGui:Destroy()
     end
@@ -54,7 +68,9 @@ local function createMenu()
     local screenGui = Instance.new("ScreenGui")
     screenGui.Name = "BSS_Helper_Menu"
     screenGui.ResetOnSpawn = false
-    screenGui.Parent = playerGui
+    screenGui.DisplayOrder = 999
+    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screenGui.Parent = parent
 
     local mainFrame = Instance.new("Frame")
     mainFrame.Name = "MainFrame"
@@ -125,7 +141,7 @@ local function createMenu()
         toggleBtn.Text = minimized and "+" or "-"
     end)
 
-    local function addFeatureToggle(text, globalKey, order)
+    local function addFeatureToggle(text, key, order)
         local btn = Instance.new("TextButton")
         btn.Size = UDim2.new(1, 0, 0, 30)
         btn.LayoutOrder = order
@@ -140,7 +156,7 @@ local function createMenu()
         corner.Parent = btn
 
         local function refreshVisual()
-            local enabled = getgenv()[globalKey] == true
+            local enabled = env[key] == true
             btn.Text = text .. ": " .. (enabled and "ON" or "OFF")
             btn.BackgroundColor3 = enabled and Color3.fromRGB(46, 139, 87) or Color3.fromRGB(130, 48, 56)
         end
@@ -148,7 +164,7 @@ local function createMenu()
         refreshVisual()
 
         btn.MouseButton1Click:Connect(function()
-            getgenv()[globalKey] = not (getgenv()[globalKey] == true)
+            env[key] = not (env[key] == true)
             refreshVisual()
         end)
     end
@@ -162,17 +178,15 @@ end
 
 createMenu()
 
--- ==========================================
--- CÁC HÀM XỬ LÝ TÍNH NĂNG
--- ==========================================
 local function getCharacterParts()
     local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
     local hrp = char:WaitForChild("HumanoidRootPart")
-    return char, hrp
+    local hum = char:WaitForChild("Humanoid")
+    return char, hrp, hum
 end
 
 local function isTargetToken(tokenPart)
-    if not getgenv().UseTokenFilter then
+    if not env.UseTokenFilter then
         return true
     end
     for _, child in ipairs(tokenPart:GetChildren()) do
@@ -223,62 +237,74 @@ end
 
 -- 1. Auto Dig
 task.spawn(function()
-    while task.wait(0.1) do
-        if getgenv().AutoDig then
-            local char = LocalPlayer.Character
-            local tool = char and char:FindFirstChildOfClass("Tool")
-            if tool and tool:FindFirstChild("ClickEvent") then
-                tool.ClickEvent:FireServer()
-            end
+    while task.wait(0.12) do
+        if env.AutoDig then
+            pcall(function()
+                local char = LocalPlayer.Character
+                local tool = char and char:FindFirstChildOfClass("Tool")
+                local clickEvent = tool and tool:FindFirstChild("ClickEvent")
+                if clickEvent then
+                    clickEvent:FireServer()
+                end
+            end)
         end
     end
 end)
 
--- 2. Auto Collect Tokens (có lọc)
+-- 2. Auto Collect Tokens
 task.spawn(function()
-    while task.wait(0.15) do
-        if getgenv().AutoCollectTokens and workspace:FindFirstChild("Collectibles") then
-            local _, hrp = getCharacterParts()
-            for _, token in ipairs(workspace.Collectibles:GetChildren()) do
-                if token:IsA("BasePart") and token.Transparency < 0.8 then
-                    local dist = (hrp.Position - token.Position).Magnitude
-                    if dist <= 70 and isTargetToken(token) then
-                        hrp.CFrame = CFrame.new(token.Position)
-                        task.wait(0.1)
+    while task.wait(0.2) do
+        if env.AutoCollectTokens and workspace:FindFirstChild("Collectibles") then
+            pcall(function()
+                local _, hrp, hum = getCharacterParts()
+                for _, token in ipairs(workspace.Collectibles:GetChildren()) do
+                    if not env.AutoCollectTokens then
+                        break
+                    end
+                    if token:IsA("BasePart") and token.Transparency < 0.8 then
+                        local dist = (hrp.Position - token.Position).Magnitude
+                        if dist <= 70 and isTargetToken(token) then
+                            hum:MoveTo(token.Position)
+                            task.wait(0.25)
+                        end
                     end
                 end
-            end
+            end)
         end
     end
 end)
 
--- 3. Auto Convert khi đầy túi
+-- 3. Auto Convert
 task.spawn(function()
     while task.wait(1) do
-        if getgenv().AutoConvert then
-            local coreStats = LocalPlayer:FindFirstChild("CoreStats")
-            local pollen = coreStats and coreStats:FindFirstChild("Pollen")
-            local capacity = coreStats and coreStats:FindFirstChild("Capacity")
-            if pollen and capacity and pollen.Value >= capacity.Value then
-                local prevCollect = getgenv().AutoCollectTokens
-                getgenv().AutoCollectTokens = false
+        if env.AutoConvert then
+            pcall(function()
+                local coreStats = LocalPlayer:FindFirstChild("CoreStats")
+                local pollen = coreStats and coreStats:FindFirstChild("Pollen")
+                local capacity = coreStats and coreStats:FindFirstChild("Capacity")
+                if pollen and capacity and pollen.Value >= capacity.Value then
+                    local prevCollect = env.AutoCollectTokens
+                    env.AutoCollectTokens = false
 
-                local _, hrp = getCharacterParts()
-                local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-                if spawnPos and spawnPos.Value then
-                    hrp.CFrame = spawnPos.Value * CFrame.new(0, 3, 0)
-                    task.wait(1)
-                    pcall(function()
-                        ReplicatedStorage.Events.PlayerHiveCommand:FireServer("ToggleHoneyMaking")
-                    end)
-                    repeat
+                    local _, hrp = getCharacterParts()
+                    local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
+                    if spawnPos and spawnPos.Value then
+                        hrp.CFrame = spawnPos.Value * CFrame.new(0, 3, 0)
                         task.wait(1)
-                    until pollen.Value <= 0 or not getgenv().AutoConvert
-                    task.wait(2)
-                end
+                        pcall(function()
+                            ReplicatedStorage.Events.PlayerHiveCommand:FireServer("ToggleHoneyMaking")
+                        end)
+                        local elapsed = 0
+                        repeat
+                            task.wait(1)
+                            elapsed += 1
+                        until pollen.Value <= 0 or not env.AutoConvert or elapsed >= 60
+                        task.wait(2)
+                    end
 
-                getgenv().AutoCollectTokens = prevCollect
-            end
+                    env.AutoCollectTokens = prevCollect
+                end
+            end)
         end
     end
 end)
@@ -291,15 +317,17 @@ task.spawn(function()
     task.wait(3)
 
     while true do
-        if getgenv().AutoSproutHop then
+        if env.AutoSproutHop then
             local sprout = findActiveSprout()
             if sprout then
-                local _, hrp = getCharacterParts()
-                local targetPos = sprout:GetPivot().Position
-                hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 5, 0))
+                pcall(function()
+                    local _, hrp = getCharacterParts()
+                    local targetPos = sprout:GetPivot().Position
+                    hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 5, 0))
+                end)
                 repeat
                     task.wait(1)
-                until not sprout.Parent or not getgenv().AutoSproutHop
+                until not sprout.Parent or not env.AutoSproutHop
                 task.wait(4)
             else
                 serverHop()
@@ -308,4 +336,4 @@ task.spawn(function()
         end
         task.wait(1)
     end
-end)
+end)11111111111112
