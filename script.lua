@@ -110,6 +110,53 @@ local function getHiveTargetCFrame(hive)
     return pivot * CFrame.new(0, 3, 12)
 end
 
+local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
+    if not hrp or not targetCFrame then return false end
+    local dist = (hrp.Position - targetCFrame.Position).Magnitude
+    if dist <= 4 then
+        hrp.CFrame = targetCFrame
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        return true
+    end
+
+    local duration = math.clamp(dist / (speed or 65), 0.25, 4.5)
+    local oldAnchored = hrp.Anchored
+
+    if hum then
+        hum:ChangeState(Enum.HumanoidStateType.Physics)
+    end
+    hrp.Anchored = false
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+    local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
+    local completed = false
+
+    tween.Completed:Connect(function()
+        completed = true
+    end)
+
+    tween:Play()
+    local startClock = os.clock()
+    while not completed and (os.clock() - startClock) < (duration + 0.5) do
+        if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
+            tween:Cancel()
+            break
+        end
+        task.wait(0.05)
+    end
+
+    hrp.Anchored = oldAnchored
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    if hum then
+        hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+    end
+    return completed
+end
+
 local function claimHive()
     if hasClaimedHive() then
         return true
@@ -126,9 +173,9 @@ local function claimHive()
 
         if isUnclaimed then
             pcall(function()
-                local _, hrp = getChar()
+                local _, hrp, hum = getChar()
                 if hrp then
-                    hrp.CFrame = getHiveTargetCFrame(hive)
+                    tweenToCFrame(hrp, hum, getHiveTargetCFrame(hive), 65)
                     task.wait(0.35)
                 end
                 local events = ReplicatedStorage:FindFirstChild("Events")
@@ -143,7 +190,7 @@ local function claimHive()
             end)
             task.wait(0.6)
             if hasClaimedHive() then
-                print("[BSS] Đã nhận tổ thành công.")
+                print("[BSS] Đã tween tới và nhận tổ thành công.")
                 return true
             end
         end
@@ -405,51 +452,6 @@ local function walkToTokenOrPos(hrp, hum, tokenPart, fallbackPos, maxWait)
     return false
 end
 
-local function tweenToCFrame(hrp, hum, targetCFrame, speed)
-    if not hrp or not targetCFrame then return false end
-    local dist = (hrp.Position - targetCFrame.Position).Magnitude
-    if dist <= 4 then
-        hrp.CFrame = targetCFrame
-        return true
-    end
-
-    local duration = math.clamp(dist / (speed or 65), 0.25, 4.5)
-    local oldAnchored = hrp.Anchored
-
-    if hum then
-        hum:ChangeState(Enum.HumanoidStateType.Physics)
-    end
-    hrp.Anchored = false
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
-
-    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
-    local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
-    local completed = false
-
-    tween.Completed:Connect(function()
-        completed = true
-    end)
-
-    tween:Play()
-    local startClock = os.clock()
-    while not completed and (os.clock() - startClock) < (duration + 0.5) do
-        if not isActive() or not env.AutoSproutHop then
-            tween:Cancel()
-            break
-        end
-        task.wait(0.05)
-    end
-
-    hrp.Anchored = oldAnchored
-    hrp.AssemblyLinearVelocity = Vector3.zero
-    hrp.AssemblyAngularVelocity = Vector3.zero
-    if hum then
-        hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-    end
-    return completed
-end
-
 local function findActiveSprout()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
     if sproutsFolder then
@@ -588,7 +590,7 @@ local function serverHop()
     hoppingNow = false
 end
 
--- Tự claim tổ khi load script
+-- Tự tween tới tổ và claim khi load script
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -654,10 +656,10 @@ task.spawn(function()
                     local prevCollect = env.AutoCollectTokens
                     env.AutoCollectTokens = false
 
-                    local _, hrp = getChar()
+                    local _, hrp, hum = getChar()
                     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
                     if hrp and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
-                        hrp.CFrame = spawnPos.Value * CFrame.new(0, 3, 0)
+                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 65)
                         task.wait(1)
                         pcall(function()
                             local events = ReplicatedStorage:FindFirstChild("Events")
@@ -702,16 +704,20 @@ task.spawn(function()
                 local sproutPos = sprout:GetPivot().Position
                 local _, hrp, hum = getChar()
 
-                if hrp and hum then
+                if hrp and hum and isActive() and env.AutoSproutHop then
                     -- Bước 1: Tween tới gần phía trên Sprout
                     local approachCFrame = CFrame.new(sproutPos + Vector3.new(0, 10, 8))
-                    tweenToCFrame(hrp, hum, approachCFrame, 70)
+                    tweenToCFrame(hrp, hum, approachCFrame, 70, function()
+                        return not env.AutoSproutHop
+                    end)
 
                     -- Bước 2: Hạ xuống mặt đất gần Sprout để đi bộ nhặt token
                     local _, hrpDown, humDown = getChar()
-                    if hrpDown and humDown then
+                    if hrpDown and humDown and isActive() and env.AutoSproutHop then
                         local groundY = getGroundY(sproutPos)
-                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 55)
+                        tweenToCFrame(hrpDown, humDown, CFrame.new(sproutPos.X, groundY, sproutPos.Z + 4), 55, function()
+                            return not env.AutoSproutHop
+                        end)
                     end
 
                     -- Bước 3: Đi bộ nhặt token quanh Sprout cho tới khi mầm cây mất và hết token
