@@ -228,6 +228,11 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
         curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
         stopWalk(curHum, curHrp)
     end
+
+    local finalHrp = select(2, getChar())
+    if finalHrp and (finalHrp.Position - targetCFrame.Position).Magnitude <= 6 then
+        return true
+    end
     return completed
 end
 
@@ -274,28 +279,31 @@ local function claimHive()
         local isUnclaimed = (owner == nil) or (owner.Value == nil) or (ownerStr == "") or (ownerStr == "None")
 
         if isUnclaimed then
-            local _, hrp, hum = getChar()
-            if hrp and hum then
-                local targetCf = getHiveTargetCFrame(hive)
-                tweenToCFrame(hrp, hum, targetCf, 70)
-                task.wait(0.25)
+            local targetCf = getHiveTargetCFrame(hive)
+            for attempt = 1, 2 do
+                if not isActive() then return false end
+                local _, hrp, hum = getChar()
+                if hrp and hum then
+                    tweenToCFrame(hrp, hum, targetCf, 70)
+                    task.wait(0.25)
 
-                local _, curHrp, curHum = getChar()
-                if curHrp and curHum then
-                    curHrp.CFrame = targetCf
-                    curHrp.AssemblyLinearVelocity = Vector3.zero
-                    curHrp.AssemblyAngularVelocity = Vector3.zero
-                    curHum:MoveTo(targetCf.Position + Vector3.new(0, 0, 1))
+                    local _, curHrp, curHum = getChar()
+                    if curHrp and curHum then
+                        curHrp.CFrame = targetCf * CFrame.new(0, 0, (attempt == 1) and 0.5 or -0.5)
+                        curHrp.AssemblyLinearVelocity = Vector3.zero
+                        curHrp.AssemblyAngularVelocity = Vector3.zero
+                        curHum:MoveTo(targetCf.Position + Vector3.new(0, 0, 1))
+                    end
+                    task.wait(0.35)
                 end
-                task.wait(0.35)
-            end
 
-            fireClaimHiveRemote(hive)
-            task.wait(0.75)
+                fireClaimHiveRemote(hive)
+                task.wait(0.8)
 
-            if hasClaimedHive() then
-                print("[BSS] Đã tween tới và nhận tổ thành công:", tostring(hive.Name))
-                return true
+                if hasClaimedHive() then
+                    print("[BSS] Đã nhận tổ thành công:", tostring(hive.Name))
+                    return true
+                end
             end
         end
     end
@@ -539,7 +547,7 @@ local function walkToTokenOrPos(hrp, hum, tokenPart, fallbackPos, maxWait)
     end
     hum:MoveTo(targetPos)
 
-    local deadline = os.clock() + (maxWait or 1.0)
+    local deadline = os.clock() + (maxWait or 1.2)
     while os.clock() < deadline do
         if not isActive() or env.__BSS_CONVERTING then
             stopWalk(hum, hrp)
@@ -584,7 +592,7 @@ local function findNearestToken(centerPos, maxRadius, ignoreFilter)
     if not collectibles then return nil end
 
     local bestToken = nil
-    local bestDist = maxRadius or 60
+    local bestDist = maxRadius or 180
 
     for _, token in ipairs(collectibles:GetChildren()) do
         if token:IsA("BasePart") and token.Transparency < 0.8 then
@@ -743,9 +751,9 @@ task.spawn(function()
                 local _, hrp, hum = getChar()
                 if not hrp or not hum then return end
 
-                local token = findNearestToken(hrp.Position, 80, false)
+                local token = findNearestToken(hrp.Position, 180, false)
                 if token then
-                    walkToTokenOrPos(hrp, hum, token, token.Position, 0.9)
+                    walkToTokenOrPos(hrp, hum, token, token.Position, 1.4)
                 end
             end)
         end
@@ -835,11 +843,11 @@ task.spawn(function()
                         if not curHrp or not curHum then break end
 
                         local currentSproutPos = sprout.Parent and sprout:GetPivot().Position or sproutPos
-                        local token = findNearestToken(currentSproutPos, 55, false)
+                        local token = findNearestToken(currentSproutPos, 65, false)
 
                         if token then
                             noTokenSince = os.clock()
-                            walkToTokenOrPos(curHrp, curHum, token, token.Position, 1.1)
+                            walkToTokenOrPos(curHrp, curHum, token, token.Position, 1.3)
                         else
                             stopWalk(curHum, curHrp)
                             if (not sprout.Parent) and (os.clock() - noTokenSince >= 4) then
