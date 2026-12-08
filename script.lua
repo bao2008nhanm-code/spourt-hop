@@ -217,6 +217,7 @@ local function optimizeSingleInstance(obj)
 end
 
 local function applyUltraFPSBoost()
+    if env.FPSBoost == false then return end
     pcall(function()
         settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
     end)
@@ -253,13 +254,11 @@ local function applyUltraFPSBoost()
     end
 end
 
-task.spawn(applyUltraFPSBoost)
-
 workspace.DescendantAdded:Connect(function(obj)
-    if not isActive() then return end
+    if not isActive() or env.FPSBoost == false then return end
     if isCollectibleDescendant(obj) then return end
     task.delay(0.15, function()
-        if isActive() then
+        if isActive() and env.FPSBoost ~= false then
             optimizeSingleInstance(obj)
         end
     end)
@@ -542,7 +541,7 @@ local function placeSprinklerAtSprout(targetPos)
 end
 
 -- =========================================================
--- CLAIM HIVE (CHẮC CHẮN NHẬN TỔ TRƯỚC KHI SANG SPROUT)
+-- CLAIM HIVE (CHẠY TRƯỚC KHI BẬT FPS BOOST)
 -- =========================================================
 local function matchesLocalPlayerValue(val)
     if val == nil then return false end
@@ -1688,7 +1687,13 @@ task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
-    task.wait(0.6)
+    local charDeadline = os.clock() + 5.0
+    while os.clock() < charDeadline and not select(2, getChar()) do
+        task.wait(0.15)
+    end
+
+    pcall(claimHiveFirstOnSproutFound)
+    task.spawn(applyUltraFPSBoost)
 
     local farmOffsets = {
         Vector3.new(6, 0, 6),
