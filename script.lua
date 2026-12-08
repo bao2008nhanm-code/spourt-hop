@@ -343,7 +343,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
 end
 
 -- =========================================================
--- CLAIM HIVE ĐẦU TIÊN (TOUCHINTEREST + MOVETO + PROMPT + REMOTE)
+-- CLAIM HIVE ĐẦU TIÊN (TÌM ĐÚNG BỆ/TOUCH + WALK/TOUCH + REMOTE)
 -- =========================================================
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
@@ -392,9 +392,10 @@ local function isHiveOccupied(hive)
     return false
 end
 
-local function findHiveClaimParts(hive)
+local function collectHiveClaimTargets(hive)
     local parts = {}
     local prompts = {}
+    local clickDetectors = {}
 
     for _, desc in ipairs(hive:GetDescendants()) do
         if desc:IsA("ProximityPrompt") and desc.Enabled then
@@ -402,26 +403,32 @@ local function findHiveClaimParts(hive)
             if desc.Parent and desc.Parent:IsA("BasePart") then
                 table.insert(parts, 1, desc.Parent)
             end
+        elseif desc:IsA("ClickDetector") then
+            table.insert(clickDetectors, desc)
+            if desc.Parent and desc.Parent:IsA("BasePart") then
+                table.insert(parts, 1, desc.Parent)
+            end
         elseif desc:IsA("BasePart") then
-            local nameLower = string.lower(desc.Name)
+            local n = string.lower(desc.Name)
             local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
             local isCylinder = desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder
             if hasTouch
                 or isCylinder
-                or string.find(nameLower, "pad")
-                or string.find(nameLower, "claim")
-                or string.find(nameLower, "circle")
+                or string.find(n, "pad")
+                or string.find(n, "claim")
+                or string.find(n, "circle")
+                or string.find(n, "plate")
             then
                 table.insert(parts, desc)
             end
         end
     end
 
-    return parts, prompts
+    return parts, prompts, clickDetectors
 end
 
-local function getHiveTargetCFrame(hive, claimParts)
-    local pad = claimParts and claimParts[1]
+local function getPadStandCFrame(hive, parts)
+    local pad = parts and parts[1]
     if pad and pad:IsA("BasePart") then
         local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.0
         return CFrame.new(pad.Position.X, topY, pad.Position.Z)
@@ -430,21 +437,20 @@ local function getHiveTargetCFrame(hive, claimParts)
     return pivot * CFrame.new(0, 3, 9)
 end
 
-local function fireTouchOnParts(hrp, claimParts)
-    if not hrp or type(firetouchinterest) ~= "function" then return end
-    for _, part in ipairs(claimParts or {}) do
-        if part and part.Parent and part:IsA("BasePart") then
-            pcall(function()
-                firetouchinterest(hrp, part, 0)
-                task.wait(0.05)
-                firetouchinterest(hrp, part, 1)
-            end)
+local function fireAllClaimMechanisms(hive, parts, prompts, clickDetectors)
+    local _, hrp = getChar()
+
+    if hrp and type(firetouchinterest) == "function" then
+        for _, part in ipairs(parts or {}) do
+            if part and part.Parent and part:IsA("BasePart") then
+                pcall(function()
+                    firetouchinterest(hrp, part, 0)
+                    task.wait(0.04)
+                    firetouchinterest(hrp, part, 1)
+                end)
+            end
         end
     end
-end
-
-local function triggerClaimActions(hive, prompts, hrp, claimParts)
-    fireTouchOnParts(hrp, claimParts)
 
     for _, prompt in ipairs(prompts or {}) do
         if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
@@ -454,40 +460,32 @@ local function triggerClaimActions(hive, prompts, hrp, claimParts)
         end
     end
 
-    pcall(function()
-        for _, desc in ipairs(hive:GetDescendants()) do
-            if desc:IsA("ClickDetector") and type(fireclickdetector) == "function" then
-                fireclickdetector(desc)
-            end
+    for _, cd in ipairs(clickDetectors or {}) do
+        if cd and cd.Parent and type(fireclickdetector) == "function" then
+            pcall(function()
+                fireclickdetector(cd)
+            end)
         end
-    end)
+    end
 
     local events = ReplicatedStorage:FindFirstChild("Events")
-    if not events then return end
+    if events then
+        local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
+        local claimHiveEvent = events:FindFirstChild("ClaimHive")
+        local playerHiveCmd = events:FindFirstChild("PlayerHiveCommand")
 
-    local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
-    local claimHiveEvent = events:FindFirstChild("ClaimHive")
-    local playerHiveCmd = events:FindFirstChild("PlayerHiveCommand")
-
-    pcall(function()
-        if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
-            if hiveNum then
-                claimHiveEvent:FireServer(hiveNum)
-            else
-                claimHiveEvent:FireServer(hive)
+        pcall(function()
+            if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
+                claimHiveEvent:FireServer(hiveNum or hive)
             end
-        end
-    end)
+        end)
 
-    pcall(function()
-        if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
-            if hiveNum then
-                playerHiveCmd:FireServer("ClaimHive", hiveNum)
-            else
-                playerHiveCmd:FireServer("ClaimHive", hive)
+        pcall(function()
+            if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
+                playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
             end
-        end
-    end)
+        end)
+    end
 end
 
 local function getSortedHives(honeycombs)
@@ -520,23 +518,34 @@ local function claimFirstAvailableHive()
         if hasClaimedHive() then return true end
 
         if not isHiveOccupied(hive) then
-            local claimParts, prompts = findHiveClaimParts(hive)
-            local targetCf = getHiveTargetCFrame(hive, claimParts)
+            local parts, prompts, clickDetectors = collectHiveClaimTargets(hive)
+            local standCf = getPadStandCFrame(hive, parts)
 
-            for step = 1, 3 do
+            local _, hrp, hum = getChar()
+            if hrp and hum then
+                tweenToCFrame(hrp, hum, standCf, 95)
+            end
+
+            for attempt = 1, 4 do
                 if not isActive() or hasClaimedHive() then return true end
-                local _, hrp, hum = getChar()
-                if hrp and hum then
-                    tweenToCFrame(hrp, hum, targetCf, 95)
-                    local jitter = Vector3.new((step - 2) * 1.2, 0, 0)
+                local _, curHrp, curHum = getChar()
+                if curHrp and curHum then
+                    curHrp.Anchored = false
                     pcall(function()
-                        hum:MoveTo(targetCf.Position + jitter)
+                        curHum:ChangeState(Enum.HumanoidStateType.Running)
                     end)
-                    triggerClaimActions(hive, prompts, hrp, claimParts)
+                    local stepOffset = Vector3.new(((attempt % 2 == 0) and 1.5 or -1.5), 0, 0)
+                    curHrp.CFrame = standCf
+                    pcall(function()
+                        curHum:MoveTo(standCf.Position + stepOffset)
+                    end)
                 end
+
+                fireAllClaimMechanisms(hive, parts, prompts, clickDetectors)
                 task.wait(0.45)
+
                 if hasClaimedHive() then
-                    print("[BSS] Đã claim hive thành công:", tostring(hive.Name))
+                    print("[BSS] Claim hive thành công tại:", tostring(hive.Name))
                     return true
                 end
             end
