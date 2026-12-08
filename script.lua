@@ -541,7 +541,7 @@ local function placeSprinklerAtSprout(targetPos)
 end
 
 -- =========================================================
--- CLAIM HIVE (CHẠY TRƯỚC KHI BẬT FPS BOOST)
+-- CLAIM HIVE (CHỌN ĐÚNG PAD/VÒNG CLAIM CỦA TỔ TRỐNG)
 -- =========================================================
 local function matchesLocalPlayerValue(val)
     if val == nil then return false end
@@ -697,49 +697,66 @@ local function getSortedHoneycombs()
     return list
 end
 
+local function scoreClaimPadPart(part, pivotPos)
+    local score = 0
+    local n = string.lower(part.Name)
+    local hasTouch = part:FindFirstChildOfClass("TouchTransmitter") ~= nil
+    local hasPrompt = part:FindFirstChildOfClass("ProximityPrompt") ~= nil
+    local hasClick = part:FindFirstChildOfClass("ClickDetector") ~= nil
+    local isCylinder = part:IsA("Part") and part.Shape == Enum.PartType.Cylinder
+
+    if hasTouch then score += 120 end
+    if hasPrompt or hasClick then score += 100 end
+    if isCylinder then score += 70 end
+    if string.find(n, "claim", 1, true) then score += 60 end
+    if string.find(n, "pad", 1, true) or string.find(n, "circle", 1, true) or string.find(n, "plate", 1, true) then score += 45 end
+    if string.find(n, "hive", 1, true) then score += 20 end
+
+    local maxXZ = math.max(part.Size.X, part.Size.Z)
+    if maxXZ > 35 then
+        score -= 80
+    end
+
+    local dist = (part.Position - pivotPos).Magnitude
+    score -= math.clamp(dist * 0.5, 0, 25)
+    return score
+end
+
 local function collectHiveTargets(hive)
-    local parts = {}
+    local scoredPads = {}
     local prompts = {}
     local clickDetectors = {}
-    local allBaseParts = {}
+    local pivotPos = hive:GetPivot().Position
 
     for _, desc in ipairs(hive:GetDescendants()) do
         if desc:IsA("ProximityPrompt") then
             table.insert(prompts, desc)
             if desc.Parent and desc.Parent:IsA("BasePart") then
-                table.insert(parts, 1, desc.Parent)
+                table.insert(scoredPads, { part = desc.Parent, score = scoreClaimPadPart(desc.Parent, pivotPos) + 50 })
             end
         elseif desc:IsA("ClickDetector") then
             table.insert(clickDetectors, desc)
             if desc.Parent and desc.Parent:IsA("BasePart") then
-                table.insert(parts, 1, desc.Parent)
+                table.insert(scoredPads, { part = desc.Parent, score = scoreClaimPadPart(desc.Parent, pivotPos) + 50 })
             end
         elseif desc:IsA("BasePart") then
-            table.insert(allBaseParts, desc)
-            local n = string.lower(desc.Name)
-            local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
-            local isCylinder = desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder
-            if hasTouch
-                or isCylinder
-                or string.find(n, "pad")
-                or string.find(n, "claim")
-                or string.find(n, "circle")
-                or string.find(n, "plate")
-                or string.find(n, "hive")
-                or string.find(n, "button")
-            then
-                table.insert(parts, desc)
+            local sc = scoreClaimPadPart(desc, pivotPos)
+            if sc > 0 then
+                table.insert(scoredPads, { part = desc, score = sc })
             end
         end
     end
 
-    if #parts == 0 and #allBaseParts > 0 then
-        local pivotPos = hive:GetPivot().Position
-        table.sort(allBaseParts, function(a, b)
-            return (a.Position - pivotPos).Magnitude < (b.Position - pivotPos).Magnitude
-        end)
-        for i = 1, math.min(4, #allBaseParts) do
-            table.insert(parts, allBaseParts[i])
+    table.sort(scoredPads, function(a, b)
+        return a.score > b.score
+    end)
+
+    local parts = {}
+    local seen = {}
+    for _, item in ipairs(scoredPads) do
+        if not seen[item.part] then
+            seen[item.part] = true
+            table.insert(parts, item.part)
         end
     end
 
@@ -846,32 +863,34 @@ local function claimFirstAvailableHive()
 
             if not isHiveOccupied(hive) then
                 local parts, prompts, clickDetectors = collectHiveTargets(hive)
-                local standCf = getHiveStandCFrame(hive, parts)
+                if #parts > 0 then
+                    local standCf = getHiveStandCFrame(hive, parts)
 
-                local _, hrp, hum = getChar()
-                if hrp and hum then
-                    tweenToCFrame(hrp, hum, standCf, 56)
+                    local _, hrp, hum = getChar()
+                    if hrp and hum then
+                        tweenToCFrame(hrp, hum, standCf, 56)
+                    end
+
+                    local _, curHrp, curHum = getChar()
+                    if curHrp then
+                        curHrp.Anchored = false
+                        curHrp.CFrame = standCf
+                        curHrp.AssemblyLinearVelocity = Vector3.zero
+                    end
+                    if curHum then
+                        pcall(function()
+                            curHum:ChangeState(Enum.HumanoidStateType.Running)
+                            curHum:MoveTo(standCf.Position)
+                        end)
+                    end
+
+                    fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
+                    task.wait(0.35)
+
+                    env.__BSS_CLAIMED_HIVE_CF = standCf
+                    print("[BSS] Đã claim & đứng đúng pad tổ:", tostring(hive.Name))
+                    return
                 end
-
-                local _, curHrp, curHum = getChar()
-                if curHrp then
-                    curHrp.Anchored = false
-                    curHrp.CFrame = standCf
-                    curHrp.AssemblyLinearVelocity = Vector3.zero
-                end
-                if curHum then
-                    pcall(function()
-                        curHum:ChangeState(Enum.HumanoidStateType.Running)
-                        curHum:MoveTo(standCf.Position)
-                    end)
-                end
-
-                fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
-                task.wait(0.35)
-
-                env.__BSS_CLAIMED_HIVE_CF = standCf
-                print("[BSS] Đã claim & chốt tổ:", tostring(hive.Name))
-                return
             end
         end
     end)
