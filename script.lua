@@ -33,7 +33,7 @@ if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
 if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
 if env.AutoSproutHop == nil then env.AutoSproutHop = true end
-if type(env.WalkSpeed) ~= "number" then env.WalkSpeed = 90 end
+if type(env.WalkSpeed) ~= "number" then env.WalkSpeed = 75 end
 
 env.FPSBoost = true
 env.__BSS_SPROUT_MODE = false
@@ -44,6 +44,8 @@ env.__BSS_PLACING_SPRINKLER = false
 env.__BSS_LAST_SPRINKLER_TIME = env.__BSS_LAST_SPRINKLER_TIME or 0
 env.__BSS_SPROUT_SPOTTED = false
 env.__BSS_CLAIM_TRIED_IN_SERVER = false
+env.__BSS_NO_HONEYCOMB_WARNED = false
+env.__BSS_CLAIMED_HIVE_CF = env.__BSS_CLAIMED_HIVE_CF or nil
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 env.__BSS_USED_SIGNALS = env.__BSS_USED_SIGNALS or {}
@@ -222,7 +224,7 @@ end
 
 local function applyWalkSpeedToHum(hum)
     if hum and hum.Parent then
-        local desiredSpeed = math.clamp(tonumber(env.WalkSpeed) or 90, 16, 150)
+        local desiredSpeed = math.clamp(tonumber(env.WalkSpeed) or 75, 16, 150)
         pcall(function()
             if hum.WalkSpeed ~= desiredSpeed then
                 hum.WalkSpeed = desiredSpeed
@@ -245,7 +247,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     applyWalkSpeedToHum(hum)
 
     local dist = (hrp.Position - targetCFrame.Position).Magnitude
-    if dist <= 3.5 then
+    if dist <= 3.0 then
         hrp.CFrame = targetCFrame
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
@@ -255,8 +257,9 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
         return true
     end
 
-    local effectiveSpeed = math.max(speed or 90, (tonumber(env.WalkSpeed) or 90) * 1.4)
-    local duration = math.clamp(dist / effectiveSpeed, 0.15, 2.5)
+    local baseSpeed = math.clamp(tonumber(speed) or 48, 20, 120)
+    local effectiveSpeed = math.min(baseSpeed, math.max(24, (tonumber(env.WalkSpeed) or 75) * 0.72))
+    local duration = math.clamp(dist / effectiveSpeed, 0.35, 5.5)
     local oldAnchored = hrp.Anchored
 
     if hum then
@@ -266,9 +269,10 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
 
-    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
     local tween = TweenService:Create(hrp, tweenInfo, { CFrame = targetCFrame })
     local completed = false
+    local cancelled = false
 
     tween.Completed:Connect(function()
         completed = true
@@ -276,16 +280,20 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
 
     tween:Play()
     local startClock = os.clock()
-    while not completed and (os.clock() - startClock) < (duration + 0.3) do
+    while not completed and (os.clock() - startClock) < (duration + 0.35) do
         if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
+            cancelled = true
             pcall(function() tween:Cancel() end)
             break
         end
-        task.wait(0.05)
+        task.wait(0.06)
     end
 
     local _, curHrp, curHum = getChar()
     if curHrp then
+        if completed and not cancelled then
+            curHrp.CFrame = targetCFrame
+        end
         curHrp.Anchored = oldAnchored
         curHrp.AssemblyLinearVelocity = Vector3.zero
         curHrp.AssemblyAngularVelocity = Vector3.zero
@@ -297,7 +305,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     end
 
     local finalHrp = select(2, getChar())
-    if finalHrp and (finalHrp.Position - targetCFrame.Position).Magnitude <= 6.5 then
+    if finalHrp and (finalHrp.Position - targetCFrame.Position).Magnitude <= 6.0 then
         return true
     end
     return completed
@@ -307,7 +315,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
     if not hrp or not hum or not targetPos then return false end
     applyWalkSpeedToHum(hum)
 
-    local maxTime = timeoutSec or 2.2
+    local maxTime = timeoutSec or 1.8
     local startClock = os.clock()
     local lastJumpClock = 0
 
@@ -332,14 +340,14 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
             curHum:MoveTo(targetPos)
         end)
 
-        if curHrp.AssemblyLinearVelocity.Magnitude < 5 and (os.clock() - startClock) > 0.7 and (os.clock() - lastJumpClock) > 1.2 then
+        if curHrp.AssemblyLinearVelocity.Magnitude < 5 and (os.clock() - startClock) > 0.65 and (os.clock() - lastJumpClock) > 1.1 then
             lastJumpClock = os.clock()
             pcall(function()
                 curHum.Jump = true
             end)
         end
 
-        task.wait(0.15)
+        task.wait(0.14)
     end
 
     return false
@@ -391,7 +399,7 @@ local function placeSprinklerAtSprout(targetPos)
     stopWalk(hum, hrp)
 
     if targetPos then
-        tweenToCFrame(hrp, hum, CFrame.new(targetPos.X, hrp.Position.Y, targetPos.Z), 95)
+        tweenToCFrame(hrp, hum, CFrame.new(targetPos.X, hrp.Position.Y, targetPos.Z), 48)
     end
 
     pcall(function()
@@ -403,7 +411,7 @@ local function placeSprinklerAtSprout(targetPos)
         end
     end)
 
-    task.wait(0.12)
+    task.wait(0.15)
 
     pcall(function() sprinkler:Activate() end)
     pcall(function()
@@ -422,7 +430,7 @@ local function placeSprinklerAtSprout(targetPos)
     end)
 
     env.__BSS_LAST_SPRINKLER_TIME = os.clock()
-    task.wait(0.2)
+    task.wait(0.25)
 
     pcall(function()
         local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
@@ -436,12 +444,13 @@ local function placeSprinklerAtSprout(targetPos)
 end
 
 -- =========================================================
--- CLAIM HIVE NÂNG CAO + SCANNER DỰ PHÒNG
+-- CLAIM HIVE + SCANNER DỰ PHÒNG
 -- =========================================================
 local function matchesLocalPlayerValue(val)
     if val == nil then return false end
     if val == LocalPlayer then return true end
     local s = tostring(val)
+    if s == "" or s == "None" or s == "nil" or s == "0" then return false end
     return s == LocalPlayer.Name
         or s == tostring(LocalPlayer.UserId)
         or string.find(string.lower(s), string.lower(LocalPlayer.Name), 1, true) ~= nil
@@ -472,6 +481,10 @@ local function getSpawnCFrameOrPos()
         return CFrame.new(attrSpawn)
     end
 
+    if typeof(env.__BSS_CLAIMED_HIVE_CF) == "CFrame" then
+        return env.__BSS_CLAIMED_HIVE_CF
+    end
+
     return nil
 end
 
@@ -498,7 +511,20 @@ local function isHiveOwnedByLocalPlayer(hive)
 end
 
 local function hasClaimedHive()
-    if getSpawnCFrameOrPos() ~= nil then
+    for _, child in ipairs(LocalPlayer:GetChildren()) do
+        if child:IsA("ValueBase") and (string.find(string.lower(child.Name), "spawn") or string.find(string.lower(child.Name), "hive")) then
+            local v = child.Value
+            if (typeof(v) == "CFrame" and v.Position.Magnitude > 5)
+                or (typeof(v) == "Vector3" and v.Magnitude > 5)
+                or (typeof(v) == "Instance") then
+                return true
+            end
+        end
+    end
+
+    local attrSpawn = LocalPlayer:GetAttribute("SpawnPos") or LocalPlayer:GetAttribute("HivePos")
+    if (typeof(attrSpawn) == "CFrame" and attrSpawn.Position.Magnitude > 5)
+        or (typeof(attrSpawn) == "Vector3" and attrSpawn.Magnitude > 5) then
         return true
     end
 
@@ -511,7 +537,7 @@ local function hasClaimedHive()
         end
     end
 
-    return false
+    return typeof(env.__BSS_CLAIMED_HIVE_CF) == "CFrame"
 end
 
 local function isHiveOccupied(hive)
@@ -526,7 +552,7 @@ local function isHiveOccupied(hive)
                 local v = desc.Value
                 if v ~= nil and not matchesLocalPlayerValue(v) then
                     local str = tostring(v)
-                    if str ~= "" and str ~= "None" and str ~= "nil" and str ~= "0" then
+                    if str ~= "" and str ~= "None" and str ~= "nil" and str ~= "0" and str ~= "Empty" then
                         return true
                     end
                 end
@@ -545,7 +571,7 @@ local function isHiveOccupied(hive)
                 elseif typeof(pSpawn.Value) == "Vector3" and pSpawn.Value.Magnitude > 5 then
                     pos = pSpawn.Value
                 end
-                if pos and (pos - pivotPos).Magnitude <= 14 then
+                if pos and (pos - pivotPos).Magnitude <= 10 then
                     return true
                 end
             end
@@ -651,7 +677,7 @@ local function fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
     local char, hrp = getChar()
     local touchLimbs = { hrp }
     if char then
-        for _, limbName in ipairs({ "Right Leg", "Left Leg", "RightFoot", "LeftFoot" }) do
+        for _, limbName in ipairs({ "Right Leg", "Left Leg", "Head", "Torso", "UpperTorso" }) do
             local limb = char:FindFirstChild(limbName)
             if limb and limb:IsA("BasePart") then
                 table.insert(touchLimbs, limb)
@@ -666,13 +692,7 @@ local function fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
                     if limb and limb.Parent then
                         pcall(function()
                             firetouchinterest(limb, part, 0)
-                        end)
-                    end
-                end
-                task.wait(0.04)
-                for _, limb in ipairs(touchLimbs) do
-                    if limb and limb.Parent then
-                        pcall(function()
+                            task.wait(0.03)
                             firetouchinterest(limb, part, 1)
                         end)
                     end
@@ -698,20 +718,29 @@ local function fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
         end
     end
 
+    local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
+    local searchRoots = {}
     local events = ReplicatedStorage:FindFirstChild("Events")
     if events then
-        local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
-        for _, obj in ipairs(events:GetDescendants()) do
-            local n = string.lower(obj.Name)
-            if string.find(n, "hive") or string.find(n, "claim") then
-                if obj:IsA("RemoteEvent") then
-                    pcall(function() obj:FireServer(hiveNum or hive) end)
-                    pcall(function() obj:FireServer(hive.Name) end)
-                    pcall(function() obj:FireServer("ClaimHive", hiveNum or hive) end)
-                    pcall(function() obj:FireServer("ClaimHive", hive.Name) end)
-                elseif obj:IsA("RemoteFunction") then
-                    pcall(function() obj:InvokeServer(hiveNum or hive) end)
-                    pcall(function() obj:InvokeServer("ClaimHive", hiveNum or hive) end)
+        table.insert(searchRoots, events)
+    end
+    table.insert(searchRoots, ReplicatedStorage)
+
+    local firedRemotes = {}
+    for _, root in ipairs(searchRoots) do
+        for _, obj in ipairs(root:GetDescendants()) do
+            if not firedRemotes[obj] and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+                local n = string.lower(obj.Name)
+                if string.find(n, "hive") or string.find(n, "claim") then
+                    firedRemotes[obj] = true
+                    if obj:IsA("RemoteEvent") then
+                        pcall(function() obj:FireServer(hiveNum or hive) end)
+                        pcall(function() obj:FireServer(hive.Name) end)
+                        pcall(function() obj:FireServer("ClaimHive", hiveNum or hive) end)
+                    elseif obj:IsA("RemoteFunction") then
+                        pcall(function() obj:InvokeServer(hiveNum or hive) end)
+                        pcall(function() obj:InvokeServer("ClaimHive", hiveNum or hive) end)
+                    end
                 end
             end
         end
@@ -725,73 +754,85 @@ local function claimFirstAvailableHive()
 
     local honeycombs = workspace:FindFirstChild("Honeycombs")
     if not honeycombs then
+        if not env.__BSS_NO_HONEYCOMB_WARNED then
+            env.__BSS_NO_HONEYCOMB_WARNED = true
+            warn("[BSS] Chưa thấy workspace.Honeycombs")
+        end
         return false
     end
 
     env.__BSS_CLAIMING = true
-    local hives = getSortedHoneycombs()
-    local firstFreeHive = nil
-    local stepOffsets = {
-        Vector3.new(0, 0, 0),
-        Vector3.new(1.4, 0, 0),
-        Vector3.new(-1.4, 0, 0),
-        Vector3.new(0, 0, 1.4),
-        Vector3.new(0, 0, -1.4)
-    }
+    local okClaim = pcall(function()
+        local hives = getSortedHoneycombs()
+        local firstFreeHive = nil
+        local stepOffsets = {
+            Vector3.new(0, 0, 0),
+            Vector3.new(1.2, 0, 0),
+            Vector3.new(-1.2, 0, 0)
+        }
 
-    for _, hive in ipairs(hives) do
-        if not isActive() then break end
-        if hasClaimedHive() then
-            env.__BSS_CLAIMING = false
-            return true
-        end
-
-        if not isHiveOccupied(hive) then
-            firstFreeHive = firstFreeHive or hive
-            local parts, prompts, clickDetectors = collectHiveTargets(hive)
-            local standCf = getHiveStandCFrame(hive, parts)
-
-            local _, hrp, hum = getChar()
-            if hrp and hum then
-                tweenToCFrame(hrp, hum, standCf, 95)
+        for _, hive in ipairs(hives) do
+            if not isActive() then break end
+            if hasClaimedHive() then
+                return
             end
 
-            for _, off in ipairs(stepOffsets) do
-                if not isActive() or hasClaimedHive() then
-                    env.__BSS_CLAIMING = false
-                    return true
-                end
-                local _, curHrp, curHum = getChar()
-                if curHrp then
-                    curHrp.Anchored = false
-                    curHrp.CFrame = CFrame.new(standCf.Position + off)
-                    curHrp.AssemblyLinearVelocity = Vector3.zero
-                end
-                if curHum then
-                    pcall(function()
-                        curHum:ChangeState(Enum.HumanoidStateType.Running)
-                        curHum:MoveTo(standCf.Position + off)
-                    end)
+            if not isHiveOccupied(hive) then
+                firstFreeHive = firstFreeHive or hive
+                local parts, prompts, clickDetectors = collectHiveTargets(hive)
+                local standCf = getHiveStandCFrame(hive, parts)
+
+                local _, hrp, hum = getChar()
+                if hrp and hum then
+                    tweenToCFrame(hrp, hum, standCf, 48)
                 end
 
-                fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
-                task.wait(0.28)
+                for _, off in ipairs(stepOffsets) do
+                    if not isActive() or hasClaimedHive() then
+                        return
+                    end
+                    local _, curHrp, curHum = getChar()
+                    if curHrp then
+                        curHrp.Anchored = false
+                        curHrp.CFrame = CFrame.new(standCf.Position + off)
+                        curHrp.AssemblyLinearVelocity = Vector3.zero
+                    end
+                    if curHum then
+                        pcall(function()
+                            curHum:ChangeState(Enum.HumanoidStateType.Running)
+                            curHum:MoveTo(standCf.Position + off)
+                        end)
+                    end
 
-                if hasClaimedHive() then
-                    print("[BSS] Claim thành công tại:", tostring(hive.Name))
-                    env.__BSS_CLAIMING = false
-                    return true
+                    fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
+                    task.wait(0.32)
+
+                    if hasClaimedHive() then
+                        print("[BSS] Claim thành công tại:", tostring(hive.Name))
+                        return
+                    end
+                end
+
+                -- Nếu đã đứng đúng bệ tổ trống và kích hoạt đủ tín hiệu nhưng game không ghi SpawnPos/Owner chuẩn, lưu bệ này làm điểm nhận dự phòng cho server hiện tại
+                local afterHrp = select(2, getChar())
+                if afterHrp and (afterHrp.Position - standCf.Position).Magnitude <= 8.0 and not isHiveOccupied(hive) then
+                    env.__BSS_CLAIMED_HIVE_CF = standCf
+                    print("[BSS] Đã gắn điểm nhận tổ dự phòng tại:", tostring(hive.Name))
+                    return
                 end
             end
         end
-    end
 
-    if not env.__BSS_CLAIM_TRIED_IN_SERVER then
-        env.__BSS_CLAIM_TRIED_IN_SERVER = true
-        pcall(scanHiveAndRemotesOnce, firstFreeHive or hives[1])
-    end
+        if not env.__BSS_CLAIM_TRIED_IN_SERVER and not hasClaimedHive() then
+            env.__BSS_CLAIM_TRIED_IN_SERVER = true
+            pcall(scanHiveAndRemotesOnce, firstFreeHive or hives[1])
+        end
+    end)
 
     env.__BSS_CLAIMING = false
+    if not okClaim then
+        warn("[BSS] Lỗi trong quá trình claim hive")
+    end
     return hasClaimedHive()
 end
 
@@ -841,12 +882,12 @@ local function queueNextServerRun()
             end
             local Players = game:GetService("Players")
             while not Players.LocalPlayer do
-                task.wait(0.2)
+                task.wait(0.15)
             end
             while not Players.LocalPlayer.Character do
-                task.wait(0.2)
+                task.wait(0.15)
             end
-            task.wait(1.8)
+            task.wait(0.9)
 
             local g = (type(getgenv) == "function" and getgenv()) or _G
             g.Role = %q
@@ -860,6 +901,7 @@ local function queueNextServerRun()
             g.AutoSproutHop = %s
             g.WalkSpeed = %s
             g.__BSS_CLAIM_TRIED_IN_SERVER = false
+            g.__BSS_CLAIMED_HIVE_CF = nil
 
             local ok, err = pcall(function()
                 loadstring(game:HttpGet(%q))()
@@ -878,7 +920,7 @@ local function queueNextServerRun()
         tostring(env.UseTokenFilter == true),
         tostring(env.AutoConvert == true),
         tostring(env.AutoSproutHop == true),
-        tostring(tonumber(env.WalkSpeed) or 90),
+        tostring(tonumber(env.WalkSpeed) or 75),
         bustUrl
     )
 
@@ -1070,7 +1112,7 @@ local function createMenu()
     plusCorner.Parent = plusBtn
 
     local function refreshSpeed()
-        env.WalkSpeed = math.clamp(tonumber(env.WalkSpeed) or 90, 16, 150)
+        env.WalkSpeed = math.clamp(tonumber(env.WalkSpeed) or 75, 16, 150)
         speedLabel.Text = "Walk Speed: " .. tostring(env.WalkSpeed)
         local _, _, hum = getChar()
         applyWalkSpeedToHum(hum)
@@ -1079,12 +1121,12 @@ local function createMenu()
     refreshSpeed()
 
     minusBtn.MouseButton1Click:Connect(function()
-        env.WalkSpeed = (tonumber(env.WalkSpeed) or 90) - 5
+        env.WalkSpeed = (tonumber(env.WalkSpeed) or 75) - 5
         refreshSpeed()
     end)
 
     plusBtn.MouseButton1Click:Connect(function()
-        env.WalkSpeed = (tonumber(env.WalkSpeed) or 90) + 5
+        env.WalkSpeed = (tonumber(env.WalkSpeed) or 75) + 5
         refreshSpeed()
     end)
 end
@@ -1190,26 +1232,28 @@ local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
     end)
 
     local waited = 0
-    while waited < 3.5 do
+    while waited < 2.2 do
         if teleportFailedFlag then
             env.__BSS_FAILED_SERVERS[targetJobId] = true
             env.__BSS_HOPPING = false
             return false
         end
-        task.wait(0.25)
-        waited += 0.25
+        task.wait(0.15)
+        waited += 0.15
     end
 
-    task.wait(2.0)
+    task.wait(1.2)
     env.__BSS_HOPPING = false
     return true
 end
 
 local function fetchCandidateServers()
-    local servers = {}
+    local activeMidServers = {}
+    local otherServers = {}
+    local seenIds = {}
     local cursor = ""
 
-    for _ = 1, 5 do
+    for _ = 1, 3 do
         local url = string.format(
             "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true%s",
             tostring(PlaceId),
@@ -1230,12 +1274,18 @@ local function fetchCandidateServers()
             local maxPlayers = tonumber(srv.maxPlayers)
             if srv.id
                 and srv.id ~= JobId
+                and not seenIds[srv.id]
                 and not env.__BSS_FAILED_SERVERS[srv.id]
                 and playing
                 and maxPlayers
-                and playing < maxPlayers
+                and playing < (maxPlayers - 1)
             then
-                table.insert(servers, srv)
+                seenIds[srv.id] = true
+                if playing >= 3 then
+                    table.insert(activeMidServers, srv)
+                else
+                    table.insert(otherServers, srv)
+                end
             end
         end
 
@@ -1244,6 +1294,14 @@ local function fetchCandidateServers()
         else
             break
         end
+    end
+
+    local servers = {}
+    for _, srv in ipairs(activeMidServers) do
+        table.insert(servers, srv)
+    end
+    for _, srv in ipairs(otherServers) do
+        table.insert(servers, srv)
     end
 
     if #servers == 0 then
@@ -1290,7 +1348,7 @@ local function serverHop(forceSearch)
         end)
 
         local waited = 0
-        while waited < 2.8 do
+        while waited < 1.6 do
             if teleportFailedFlag then
                 env.__BSS_FAILED_SERVERS[srv.id] = true
                 break
@@ -1307,12 +1365,12 @@ local function serverHop(forceSearch)
                 env.__BSS_HOPPING = false
                 return
             end
-            task.wait(0.2)
-            waited += 0.2
+            task.wait(0.15)
+            waited += 0.15
         end
 
         if not teleportFailedFlag then
-            task.wait(2.0)
+            task.wait(1.2)
             env.__BSS_HOPPING = false
             return
         end
@@ -1321,7 +1379,7 @@ local function serverHop(forceSearch)
     pcall(function()
         TeleportService:Teleport(PlaceId, LocalPlayer)
     end)
-    task.wait(3.0)
+    task.wait(2.0)
     env.__BSS_HOPPING = false
 end
 
@@ -1414,6 +1472,10 @@ local function getOrEquipCollectorTool(char, hum)
 end
 
 local function performAutoDig()
+    if env.__BSS_HOPPING or env.__BSS_CONVERTING or env.__BSS_CLAIMING or env.__BSS_PLACING_SPRINKLER then
+        return
+    end
+
     local char, _, hum = getChar()
     if not char or not hum then return end
 
@@ -1454,7 +1516,7 @@ end
 task.spawn(function()
     while task.wait(0.22) do
         if not isActive() then break end
-        if env.AutoDig and not env.__BSS_HOPPING and not env.__BSS_CONVERTING and not env.__BSS_CLAIMING and not env.__BSS_PLACING_SPRINKLER then
+        if env.AutoDig then
             pcall(performAutoDig)
         end
     end
@@ -1468,26 +1530,29 @@ task.spawn(function()
                 local coreStats = LocalPlayer:FindFirstChild("CoreStats")
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
                 local capacity = coreStats and coreStats:FindFirstChild("Capacity")
-                if pollen and capacity and pollen.Value >= capacity.Value then
+                if pollen and capacity and capacity.Value > 0 and pollen.Value >= capacity.Value then
                     env.__BSS_CONVERTING = true
                     local ok = pcall(function()
                         claimHiveFirstOnSproutFound()
                         local _, hrp, hum = getChar()
                         local spawnCf = getSpawnCFrameOrPos()
                         if hrp and hum and spawnCf then
-                            tweenToCFrame(hrp, hum, spawnCf * CFrame.new(0, 3, 0), 95)
+                            tweenToCFrame(hrp, hum, spawnCf * CFrame.new(0, 3, 0), 48)
                             task.wait(0.7)
                             local events = ReplicatedStorage:FindFirstChild("Events")
                             local cmd = events and events:FindFirstChild("PlayerHiveCommand")
                             if cmd and cmd:IsA("RemoteEvent") then
                                 cmd:FireServer("ToggleHoneyMaking")
                             end
+                            local threshold = math.max(1, math.floor(capacity.Value * 0.03))
                             local elapsed = 0
                             repeat
                                 task.wait(1)
                                 elapsed += 1
-                            until pollen.Value <= 0 or not env.AutoConvert or not isActive() or elapsed >= 60
-                            task.wait(1.0)
+                                local curChar = getChar()
+                                if not curChar then break end
+                            until pollen.Value <= threshold or not env.AutoConvert or not isActive() or elapsed >= 45
+                            task.wait(0.8)
                         end
                     end)
                     if not ok then
@@ -1504,7 +1569,7 @@ task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
     end
-    task.wait(1.2)
+    task.wait(0.6)
 
     local farmOffsets = {
         Vector3.new(6, 0, 6),
@@ -1519,7 +1584,7 @@ task.spawn(function()
         if env.AutoSproutHop and not env.__BSS_CONVERTING then
             local sprout = findActiveSprout()
             if not sprout then
-                local waitDeadline = os.clock() + 2.5
+                local waitDeadline = os.clock() + 1.2
                 while os.clock() < waitDeadline do
                     if not isActive() or not env.AutoSproutHop then break end
 
@@ -1533,7 +1598,7 @@ task.spawn(function()
 
                     sprout = findActiveSprout()
                     if sprout then break end
-                    task.wait(0.2)
+                    task.wait(0.15)
                 end
             end
 
@@ -1542,7 +1607,7 @@ task.spawn(function()
                 if not env.__BSS_HOPPING then
                     serverHop(false)
                 end
-                task.wait(0.5)
+                task.wait(0.35)
                 continue
             end
 
@@ -1551,7 +1616,7 @@ task.spawn(function()
 
             if env.KeepSearching and not env.__BSS_SPROUT_MODE then
                 serverHop(true)
-                task.wait(0.5)
+                task.wait(0.35)
                 continue
             end
 
@@ -1562,7 +1627,7 @@ task.spawn(function()
             local _, hrp, hum = getChar()
 
             if hrp and hum then
-                tweenToCFrame(hrp, hum, CFrame.new(sproutPos + Vector3.new(0, 3, 4)), 95, function()
+                tweenToCFrame(hrp, hum, CFrame.new(sproutPos + Vector3.new(0, 3, 4)), 48, function()
                     return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                 end)
 
@@ -1582,7 +1647,7 @@ task.spawn(function()
 
                     if token then
                         noTokenSince = os.clock()
-                        local reached = runToPos(curHrp, curHum, token.Position, 2.2, function()
+                        local reached = runToPos(curHrp, curHum, token.Position, 1.8, function()
                             return (not env.AutoSproutHop) or env.__BSS_CONVERTING or (not token.Parent) or token.Transparency >= 0.85
                         end)
                         if not reached then
@@ -1590,17 +1655,17 @@ task.spawn(function()
                         end
                         lootedCount += 1
                         if lootedCount % 6 == 0 then
-                            task.wait(0.25)
+                            task.wait(0.22)
                         else
-                            task.wait(0.15)
+                            task.wait(0.14)
                         end
                     elseif sprout.Parent then
                         local offset = farmOffsets[farmStep]
                         farmStep = (farmStep % #farmOffsets) + 1
-                        runToPos(curHrp, curHum, currentSproutPos + offset, 2.2, function()
+                        runToPos(curHrp, curHum, currentSproutPos + offset, 1.8, function()
                             return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                         end)
-                        task.wait(0.3)
+                        task.wait(0.28)
                     else
                         stopWalk(curHum, curHrp)
                         if os.clock() - noTokenSince >= 4 then
@@ -1609,7 +1674,7 @@ task.spawn(function()
                             serverHop(false)
                             break
                         end
-                        task.wait(0.4)
+                        task.wait(0.35)
                     end
                 end
             end
