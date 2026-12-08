@@ -28,6 +28,7 @@ if env.AutoJoinFound == nil then env.AutoJoinFound = (env.Role == "MAIN_1") end
 if env.KeepSearching == nil then env.KeepSearching = (env.Role == "MAIN_2") end
 
 if env.AutoDig == nil then env.AutoDig = true end
+if env.AutoSprinkler == nil then env.AutoSprinkler = true end
 if env.AutoCollectTokens == nil then env.AutoCollectTokens = true end
 if env.UseTokenFilter == nil then env.UseTokenFilter = true end
 if env.AutoConvert == nil then env.AutoConvert = true end
@@ -39,13 +40,14 @@ env.__BSS_SPROUT_MODE = false
 env.__BSS_CONVERTING = false
 env.__BSS_HOPPING = false
 env.__BSS_CLAIMING = false
+env.__BSS_PLACING_SPRINKLER = false
+env.__BSS_LAST_SPRINKLER_TIME = env.__BSS_LAST_SPRINKLER_TIME or 0
 env.__BSS_SPROUT_SPOTTED = false
 env.__BSS_CLAIM_TRIED_IN_SERVER = false
 env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
 env.__BSS_FAILED_SERVERS[JobId] = true
 env.__BSS_USED_SIGNALS = env.__BSS_USED_SIGNALS or {}
 
--- Danh sách token cần thiết (đã loại Honey Token và token rác)
 local TargetTokens = {
     ["1629547638"] = "Token Link",
     ["2028574353"] = "Treat",
@@ -254,7 +256,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
     end
 
     local effectiveSpeed = math.max(speed or 90, (tonumber(env.WalkSpeed) or 90) * 1.4)
-    local duration = math.clamp(dist / effectiveSpeed, 0.15, 3.0)
+    local duration = math.clamp(dist / effectiveSpeed, 0.15, 2.5)
     local oldAnchored = hrp.Anchored
 
     if hum then
@@ -274,12 +276,12 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
 
     tween:Play()
     local startClock = os.clock()
-    while not completed and (os.clock() - startClock) < (duration + 0.35) do
+    while not completed and (os.clock() - startClock) < (duration + 0.3) do
         if not isActive() or (type(cancelCheck) == "function" and cancelCheck()) then
             pcall(function() tween:Cancel() end)
             break
         end
-        task.wait(0.06)
+        task.wait(0.05)
     end
 
     local _, curHrp, curHum = getChar()
@@ -305,7 +307,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
     if not hrp or not hum or not targetPos then return false end
     applyWalkSpeedToHum(hum)
 
-    local maxTime = timeoutSec or 2.5
+    local maxTime = timeoutSec or 2.2
     local startClock = os.clock()
     local lastJumpClock = 0
 
@@ -337,26 +339,173 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
             end)
         end
 
-        task.wait(0.16)
+        task.wait(0.15)
     end
 
     return false
 end
 
 -- =========================================================
--- CLAIM HIVE ĐẦU TIÊN (ĐỨNG PAD + TOUCH + PROMPT + REMOTE + LOG)
+-- AUTO SPRINKLER (ĐẶT VÒI NGAY KHI TỚI SPROUT)
 -- =========================================================
+local function isSprinklerTool(item)
+    if not item or not item:IsA("Tool") then return false end
+    return string.find(string.lower(item.Name), "sprinkler") ~= nil
+end
+
+local function findSprinklerTool(char)
+    if char then
+        for _, item in ipairs(char:GetChildren()) do
+            if isSprinklerTool(item) then
+                return item
+            end
+        end
+    end
+
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
+            if isSprinklerTool(item) then
+                return item
+            end
+        end
+    end
+
+    return nil
+end
+
+local function placeSprinklerAtSprout(targetPos)
+    if env.AutoSprinkler == false then return false end
+    if env.__BSS_PLACING_SPRINKLER then return false end
+    if (os.clock() - (env.__BSS_LAST_SPRINKLER_TIME or 0)) < 12 then
+        return false
+    end
+
+    local char, hrp, hum = getChar()
+    if not char or not hrp or not hum then return false end
+
+    local sprinkler = findSprinklerTool(char)
+    if not sprinkler then return false end
+
+    env.__BSS_PLACING_SPRINKLER = true
+    stopWalk(hum, hrp)
+
+    if targetPos then
+        tweenToCFrame(hrp, hum, CFrame.new(targetPos.X, hrp.Position.Y, targetPos.Z), 95)
+    end
+
+    pcall(function()
+        if sprinkler.Parent ~= char then
+            hum:EquipTool(sprinkler)
+            if sprinkler.Parent ~= char then
+                sprinkler.Parent = char
+            end
+        end
+    end)
+
+    task.wait(0.12)
+
+    pcall(function() sprinkler:Activate() end)
+    pcall(function()
+        for _, desc in ipairs(sprinkler:GetDescendants()) do
+            if desc:IsA("RemoteEvent") then
+                desc:FireServer()
+            end
+        end
+    end)
+    pcall(function()
+        if type(mouse1click) == "function" then
+            mouse1click()
+        else
+            VirtualUser:ClickButton1(Vector2.new(600, 350))
+        end
+    end)
+
+    env.__BSS_LAST_SPRINKLER_TIME = os.clock()
+    task.wait(0.2)
+
+    pcall(function()
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if sprinkler.Parent == char and backpack then
+            hum:UnequipTools()
+        end
+    end)
+
+    env.__BSS_PLACING_SPRINKLER = false
+    return true
+end
+
+-- =========================================================
+-- CLAIM HIVE NÂNG CAO + SCANNER DỰ PHÒNG
+-- =========================================================
+local function matchesLocalPlayerValue(val)
+    if val == nil then return false end
+    if val == LocalPlayer then return true end
+    local s = tostring(val)
+    return s == LocalPlayer.Name
+        or s == tostring(LocalPlayer.UserId)
+        or string.find(string.lower(s), string.lower(LocalPlayer.Name), 1, true) ~= nil
+end
+
+local function getSpawnCFrameOrPos()
+    for _, child in ipairs(LocalPlayer:GetChildren()) do
+        if child:IsA("ValueBase") and (string.find(string.lower(child.Name), "spawn") or string.find(string.lower(child.Name), "hive")) then
+            local v = child.Value
+            if typeof(v) == "CFrame" and v.Position.Magnitude > 5 then
+                return v
+            elseif typeof(v) == "Vector3" and v.Magnitude > 5 then
+                return CFrame.new(v)
+            elseif typeof(v) == "Instance" then
+                if v:IsA("BasePart") then
+                    return v.CFrame * CFrame.new(0, 3, 0)
+                elseif v:IsA("Model") then
+                    return v:GetPivot() * CFrame.new(0, 3, 0)
+                end
+            end
+        end
+    end
+
+    local attrSpawn = LocalPlayer:GetAttribute("SpawnPos") or LocalPlayer:GetAttribute("HivePos")
+    if typeof(attrSpawn) == "CFrame" and attrSpawn.Position.Magnitude > 5 then
+        return attrSpawn
+    elseif typeof(attrSpawn) == "Vector3" and attrSpawn.Magnitude > 5 then
+        return CFrame.new(attrSpawn)
+    end
+
+    return nil
+end
+
+local function isHiveOwnedByLocalPlayer(hive)
+    if not hive then return false end
+
+    for _, desc in ipairs(hive:GetDescendants()) do
+        if desc:IsA("ValueBase") then
+            local n = string.lower(desc.Name)
+            if string.find(n, "owner") or string.find(n, "player") or string.find(n, "claim") then
+                if matchesLocalPlayerValue(desc.Value) then
+                    return true
+                end
+            end
+        end
+    end
+
+    local attrOwner = hive:GetAttribute("Owner") or hive:GetAttribute("HiveOwner") or hive:GetAttribute("ClaimedBy")
+    if matchesLocalPlayerValue(attrOwner) then
+        return true
+    end
+
+    return false
+end
+
 local function hasClaimedHive()
-    local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-    if spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 5 then
+    if getSpawnCFrameOrPos() ~= nil then
         return true
     end
 
     local honeycombs = workspace:FindFirstChild("Honeycombs")
     if honeycombs then
         for _, hive in ipairs(honeycombs:GetChildren()) do
-            local owner = hive:FindFirstChild("Owner")
-            if owner and (owner.Value == LocalPlayer or tostring(owner.Value) == LocalPlayer.Name) then
+            if isHiveOwnedByLocalPlayer(hive) then
                 return true
             end
         end
@@ -366,15 +515,22 @@ local function hasClaimedHive()
 end
 
 local function isHiveOccupied(hive)
-    local owner = hive:FindFirstChild("Owner")
-    if owner and owner.Value ~= nil then
-        local val = owner.Value
-        if typeof(val) == "Instance" and val:IsA("Player") and val ~= LocalPlayer then
-            return true
-        end
-        local str = tostring(val)
-        if str ~= "" and str ~= "None" and str ~= "nil" and str ~= LocalPlayer.Name then
-            return true
+    if isHiveOwnedByLocalPlayer(hive) then
+        return false
+    end
+
+    for _, desc in ipairs(hive:GetDescendants()) do
+        if desc:IsA("ValueBase") then
+            local n = string.lower(desc.Name)
+            if string.find(n, "owner") or string.find(n, "claim") then
+                local v = desc.Value
+                if v ~= nil and not matchesLocalPlayerValue(v) then
+                    local str = tostring(v)
+                    if str ~= "" and str ~= "None" and str ~= "nil" and str ~= "0" then
+                        return true
+                    end
+                end
+            end
         end
     end
 
@@ -382,8 +538,14 @@ local function isHiveOccupied(hive)
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local pSpawn = plr:FindFirstChild("SpawnPos")
-            if pSpawn and typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 5 then
-                if (pSpawn.Value.Position - pivotPos).Magnitude <= 12 then
+            if pSpawn then
+                local pos = nil
+                if typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 5 then
+                    pos = pSpawn.Value.Position
+                elseif typeof(pSpawn.Value) == "Vector3" and pSpawn.Value.Magnitude > 5 then
+                    pos = pSpawn.Value
+                end
+                if pos and (pos - pivotPos).Magnitude <= 14 then
                     return true
                 end
             end
@@ -409,13 +571,43 @@ local function getSortedHoneycombs()
     return list
 end
 
+local function scanHiveAndRemotesOnce(sampleHive)
+    print("========== [BSS SCAN] HIVE & REMOTES ==========")
+    if sampleHive then
+        print("Hive mẫu:", sampleHive:GetFullName())
+        for _, desc in ipairs(sampleHive:GetDescendants()) do
+            if desc:IsA("BasePart") then
+                local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
+                local n = string.lower(desc.Name)
+                if hasTouch or string.find(n, "pad") or string.find(n, "claim") or string.find(n, "circle") or string.find(n, "plate") or string.find(n, "hive") then
+                    print("  Part:", desc:GetFullName(), "| Touch:", tostring(hasTouch), "| Pos:", tostring(desc.Position))
+                end
+            elseif desc:IsA("ProximityPrompt") or desc:IsA("ClickDetector") then
+                print("  Interact:", desc.ClassName, desc:GetFullName())
+            end
+        end
+    end
+
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    if events then
+        for _, obj in ipairs(events:GetDescendants()) do
+            if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+                local n = string.lower(obj.Name)
+                if string.find(n, "hive") or string.find(n, "claim") or string.find(n, "spawn") or string.find(n, "player") then
+                    print("  Remote:", obj.ClassName, obj:GetFullName())
+                end
+            end
+        end
+    end
+end
+
 local function collectHiveTargets(hive)
     local parts = {}
     local prompts = {}
     local clickDetectors = {}
 
     for _, desc in ipairs(hive:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Enabled then
+        if desc:IsA("ProximityPrompt") then
             table.insert(prompts, desc)
             if desc.Parent and desc.Parent:IsA("BasePart") then
                 table.insert(parts, 1, desc.Parent)
@@ -456,23 +648,43 @@ local function getHiveStandCFrame(hive, parts)
 end
 
 local function fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
-    local _, hrp = getChar()
+    local char, hrp = getChar()
+    local touchLimbs = { hrp }
+    if char then
+        for _, limbName in ipairs({ "Right Leg", "Left Leg", "RightFoot", "LeftFoot" }) do
+            local limb = char:FindFirstChild(limbName)
+            if limb and limb:IsA("BasePart") then
+                table.insert(touchLimbs, limb)
+            end
+        end
+    end
 
-    if hrp and type(firetouchinterest) == "function" then
+    if type(firetouchinterest) == "function" then
         for _, part in ipairs(parts or {}) do
             if part and part.Parent and part:IsA("BasePart") then
-                pcall(function()
-                    firetouchinterest(hrp, part, 0)
-                    task.wait(0.04)
-                    firetouchinterest(hrp, part, 1)
-                end)
+                for _, limb in ipairs(touchLimbs) do
+                    if limb and limb.Parent then
+                        pcall(function()
+                            firetouchinterest(limb, part, 0)
+                        end)
+                    end
+                end
+                task.wait(0.04)
+                for _, limb in ipairs(touchLimbs) do
+                    if limb and limb.Parent then
+                        pcall(function()
+                            firetouchinterest(limb, part, 1)
+                        end)
+                    end
+                end
             end
         end
     end
 
     for _, prompt in ipairs(prompts or {}) do
-        if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
+        if prompt and prompt.Parent and type(fireproximityprompt) == "function" then
             pcall(function()
+                prompt.Enabled = true
                 fireproximityprompt(prompt)
             end)
         end
@@ -489,22 +701,20 @@ local function fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
     local events = ReplicatedStorage:FindFirstChild("Events")
     if events then
         local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
-        local claimHiveEvent = events:FindFirstChild("ClaimHive")
-        local playerHiveCmd = events:FindFirstChild("PlayerHiveCommand")
-
-        pcall(function()
-            if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
-                claimHiveEvent:FireServer(hiveNum or hive)
-                claimHiveEvent:FireServer(hive.Name)
+        for _, obj in ipairs(events:GetDescendants()) do
+            local n = string.lower(obj.Name)
+            if string.find(n, "hive") or string.find(n, "claim") then
+                if obj:IsA("RemoteEvent") then
+                    pcall(function() obj:FireServer(hiveNum or hive) end)
+                    pcall(function() obj:FireServer(hive.Name) end)
+                    pcall(function() obj:FireServer("ClaimHive", hiveNum or hive) end)
+                    pcall(function() obj:FireServer("ClaimHive", hive.Name) end)
+                elseif obj:IsA("RemoteFunction") then
+                    pcall(function() obj:InvokeServer(hiveNum or hive) end)
+                    pcall(function() obj:InvokeServer("ClaimHive", hiveNum or hive) end)
+                end
             end
-        end)
-
-        pcall(function()
-            if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
-                playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
-                playerHiveCmd:FireServer("ClaimHive", hive.Name)
-            end
-        end)
+        end
     end
 end
 
@@ -515,12 +725,19 @@ local function claimFirstAvailableHive()
 
     local honeycombs = workspace:FindFirstChild("Honeycombs")
     if not honeycombs then
-        warn("[BSS] Chưa thấy workspace.Honeycombs")
         return false
     end
 
     env.__BSS_CLAIMING = true
     local hives = getSortedHoneycombs()
+    local firstFreeHive = nil
+    local stepOffsets = {
+        Vector3.new(0, 0, 0),
+        Vector3.new(1.4, 0, 0),
+        Vector3.new(-1.4, 0, 0),
+        Vector3.new(0, 0, 1.4),
+        Vector3.new(0, 0, -1.4)
+    }
 
     for _, hive in ipairs(hives) do
         if not isActive() then break end
@@ -530,16 +747,16 @@ local function claimFirstAvailableHive()
         end
 
         if not isHiveOccupied(hive) then
+            firstFreeHive = firstFreeHive or hive
             local parts, prompts, clickDetectors = collectHiveTargets(hive)
             local standCf = getHiveStandCFrame(hive, parts)
-            print("[BSS] Thử claim hive:", tostring(hive.Name), "| pad parts:", tostring(#parts))
 
             local _, hrp, hum = getChar()
             if hrp and hum then
                 tweenToCFrame(hrp, hum, standCf, 95)
             end
 
-            for step = 1, 5 do
+            for _, off in ipairs(stepOffsets) do
                 if not isActive() or hasClaimedHive() then
                     env.__BSS_CLAIMING = false
                     return true
@@ -547,18 +764,18 @@ local function claimFirstAvailableHive()
                 local _, curHrp, curHum = getChar()
                 if curHrp then
                     curHrp.Anchored = false
-                    curHrp.CFrame = standCf * CFrame.new(((step % 2 == 0) and 1.1 or -1.1), 0, 0)
+                    curHrp.CFrame = CFrame.new(standCf.Position + off)
                     curHrp.AssemblyLinearVelocity = Vector3.zero
                 end
                 if curHum then
                     pcall(function()
                         curHum:ChangeState(Enum.HumanoidStateType.Running)
-                        curHum:MoveTo(standCf.Position)
+                        curHum:MoveTo(standCf.Position + off)
                     end)
                 end
 
                 fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
-                task.wait(0.45)
+                task.wait(0.28)
 
                 if hasClaimedHive() then
                     print("[BSS] Claim thành công tại:", tostring(hive.Name))
@@ -569,8 +786,12 @@ local function claimFirstAvailableHive()
         end
     end
 
+    if not env.__BSS_CLAIM_TRIED_IN_SERVER then
+        env.__BSS_CLAIM_TRIED_IN_SERVER = true
+        pcall(scanHiveAndRemotesOnce, firstFreeHive or hives[1])
+    end
+
     env.__BSS_CLAIMING = false
-    warn("[BSS] Đã thử các hive trống nhưng hasClaimedHive() vẫn false")
     return hasClaimedHive()
 end
 
@@ -579,21 +800,13 @@ local function claimHiveFirstOnSproutFound()
         return true
     end
 
-    local deadline = os.clock() + 4.5
+    local deadline = os.clock() + 4.0
     while os.clock() < deadline and not workspace:FindFirstChild("Honeycombs") do
         if not isActive() then return false end
-        task.wait(0.25)
+        task.wait(0.2)
     end
 
-    for _ = 1, 2 do
-        if not isActive() then return false end
-        if claimFirstAvailableHive() then
-            return true
-        end
-        task.wait(0.35)
-    end
-
-    return hasClaimedHive()
+    return claimFirstAvailableHive()
 end
 
 local function getQueueTeleportFn()
@@ -640,6 +853,7 @@ local function queueNextServerRun()
             g.AutoJoinFound = %s
             g.KeepSearching = %s
             g.AutoDig = %s
+            g.AutoSprinkler = %s
             g.AutoCollectTokens = %s
             g.UseTokenFilter = %s
             g.AutoConvert = %s
@@ -659,6 +873,7 @@ local function queueNextServerRun()
         tostring(env.AutoJoinFound == true),
         tostring(env.KeepSearching == true),
         tostring(env.AutoDig == true),
+        tostring(env.AutoSprinkler == true),
         tostring(env.AutoCollectTokens == true),
         tostring(env.UseTokenFilter == true),
         tostring(env.AutoConvert == true),
@@ -759,7 +974,7 @@ local function createMenu()
     listContainer.Parent = mainFrame
 
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 6)
+    layout.Padding = UDim.new(0, 5)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = listContainer
 
@@ -773,7 +988,7 @@ local function createMenu()
 
     local function addFeatureToggle(text, key, order)
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(1, 0, 0, 30)
+        btn.Size = UDim2.new(1, 0, 0, 27)
         btn.LayoutOrder = order
         btn.BorderSizePixel = 0
         btn.TextSize = 12
@@ -800,14 +1015,15 @@ local function createMenu()
     end
 
     addFeatureToggle("Auto Dig", "AutoDig", 1)
-    addFeatureToggle("Auto Tokens", "AutoCollectTokens", 2)
-    addFeatureToggle("Token Filter", "UseTokenFilter", 3)
-    addFeatureToggle("Auto Convert", "AutoConvert", 4)
-    addFeatureToggle("Sprout Hop", "AutoSproutHop", 5)
+    addFeatureToggle("Auto Sprinkler", "AutoSprinkler", 2)
+    addFeatureToggle("Auto Tokens", "AutoCollectTokens", 3)
+    addFeatureToggle("Token Filter", "UseTokenFilter", 4)
+    addFeatureToggle("Auto Convert", "AutoConvert", 5)
+    addFeatureToggle("Sprout Hop", "AutoSproutHop", 6)
 
     local speedRow = Instance.new("Frame")
-    speedRow.Size = UDim2.new(1, 0, 0, 30)
-    speedRow.LayoutOrder = 6
+    speedRow.Size = UDim2.new(1, 0, 0, 27)
+    speedRow.LayoutOrder = 7
     speedRow.BackgroundColor3 = Color3.fromRGB(45, 49, 64)
     speedRow.BorderSizePixel = 0
     speedRow.Parent = listContainer
@@ -875,7 +1091,6 @@ end
 
 pcall(createMenu)
 
--- Chỉ nhận token cần thiết trong TargetTokens (bỏ qua Honey Token và token rác)
 local function isTargetToken(tokenPart)
     if not tokenPart or not tokenPart.Parent then
         return false
@@ -975,7 +1190,7 @@ local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
     end)
 
     local waited = 0
-    while waited < 4 do
+    while waited < 3.5 do
         if teleportFailedFlag then
             env.__BSS_FAILED_SERVERS[targetJobId] = true
             env.__BSS_HOPPING = false
@@ -985,7 +1200,7 @@ local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
         waited += 0.25
     end
 
-    task.wait(2.5)
+    task.wait(2.0)
     env.__BSS_HOPPING = false
     return true
 end
@@ -1039,7 +1254,7 @@ local function fetchCandidateServers()
 end
 
 local function serverHop(forceSearch)
-    if env.__BSS_HOPPING or env.__BSS_CLAIMING then return end
+    if env.__BSS_HOPPING or env.__BSS_CLAIMING or env.__BSS_PLACING_SPRINKLER then return end
     if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
         return
     end
@@ -1075,7 +1290,7 @@ local function serverHop(forceSearch)
         end)
 
         local waited = 0
-        while waited < 3.2 do
+        while waited < 2.8 do
             if teleportFailedFlag then
                 env.__BSS_FAILED_SERVERS[srv.id] = true
                 break
@@ -1097,7 +1312,7 @@ local function serverHop(forceSearch)
         end
 
         if not teleportFailedFlag then
-            task.wait(2.2)
+            task.wait(2.0)
             env.__BSS_HOPPING = false
             return
         end
@@ -1106,7 +1321,7 @@ local function serverHop(forceSearch)
     pcall(function()
         TeleportService:Teleport(PlaceId, LocalPlayer)
     end)
-    task.wait(3.5)
+    task.wait(3.0)
     env.__BSS_HOPPING = false
 end
 
@@ -1170,21 +1385,18 @@ task.spawn(function()
     end
 end)
 
--- =========================================================
--- AUTO DIG: TRANG BỊ TOOL + ACTIVATE + CLICKEVENT + TOOLCOLLECT + TAP
--- =========================================================
 local function getOrEquipCollectorTool(char, hum)
     if not char or not hum then return nil end
 
     local equipped = char:FindFirstChildOfClass("Tool")
-    if equipped then
+    if equipped and not isSprinklerTool(equipped) then
         return equipped
     end
 
     local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
     if backpack then
         for _, item in ipairs(backpack:GetChildren()) do
-            if item:IsA("Tool") then
+            if item:IsA("Tool") and not isSprinklerTool(item) then
                 pcall(function()
                     hum:EquipTool(item)
                 end)
@@ -1242,7 +1454,7 @@ end
 task.spawn(function()
     while task.wait(0.22) do
         if not isActive() then break end
-        if env.AutoDig and not env.__BSS_HOPPING and not env.__BSS_CONVERTING and not env.__BSS_CLAIMING then
+        if env.AutoDig and not env.__BSS_HOPPING and not env.__BSS_CONVERTING and not env.__BSS_CLAIMING and not env.__BSS_PLACING_SPRINKLER then
             pcall(performAutoDig)
         end
     end
@@ -1251,35 +1463,36 @@ end)
 task.spawn(function()
     while task.wait(1.5) do
         if not isActive() then break end
-        if env.AutoConvert and not env.__BSS_HOPPING and not env.__BSS_CLAIMING then
+        if env.AutoConvert and not env.__BSS_HOPPING and not env.__BSS_CLAIMING and not env.__BSS_PLACING_SPRINKLER then
             pcall(function()
                 local coreStats = LocalPlayer:FindFirstChild("CoreStats")
                 local pollen = coreStats and coreStats:FindFirstChild("Pollen")
                 local capacity = coreStats and coreStats:FindFirstChild("Capacity")
                 if pollen and capacity and pollen.Value >= capacity.Value then
                     env.__BSS_CONVERTING = true
-                    claimHiveFirstOnSproutFound()
-
-                    local _, hrp, hum = getChar()
-                    local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
-                    if hrp and hum and spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 1 then
-                        tweenToCFrame(hrp, hum, spawnPos.Value * CFrame.new(0, 3, 0), 95)
-                        task.wait(0.8)
-                        pcall(function()
+                    local ok = pcall(function()
+                        claimHiveFirstOnSproutFound()
+                        local _, hrp, hum = getChar()
+                        local spawnCf = getSpawnCFrameOrPos()
+                        if hrp and hum and spawnCf then
+                            tweenToCFrame(hrp, hum, spawnCf * CFrame.new(0, 3, 0), 95)
+                            task.wait(0.7)
                             local events = ReplicatedStorage:FindFirstChild("Events")
                             local cmd = events and events:FindFirstChild("PlayerHiveCommand")
                             if cmd and cmd:IsA("RemoteEvent") then
                                 cmd:FireServer("ToggleHoneyMaking")
                             end
-                        end)
-                        local elapsed = 0
-                        repeat
-                            task.wait(1)
-                            elapsed += 1
-                        until pollen.Value <= 0 or not env.AutoConvert or not isActive() or elapsed >= 60
-                        task.wait(1.2)
+                            local elapsed = 0
+                            repeat
+                                task.wait(1)
+                                elapsed += 1
+                            until pollen.Value <= 0 or not env.AutoConvert or not isActive() or elapsed >= 60
+                            task.wait(1.0)
+                        end
+                    end)
+                    if not ok then
+                        warn("[BSS] Lỗi trong luồng Auto Convert")
                     end
-
                     env.__BSS_CONVERTING = false
                 end
             end)
@@ -1287,7 +1500,6 @@ task.spawn(function()
     end
 end)
 
--- Luồng chính: Tìm thấy server có Sprout -> Claim hive đầu tiên trước -> Mới tween tới Sprout
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -1343,7 +1555,6 @@ task.spawn(function()
                 continue
             end
 
-            -- Bắt buộc ưu tiên claim hive đầu tiên ngay khi tìm thấy sprout
             claimHiveFirstOnSproutFound()
 
             env.__BSS_SPROUT_MODE = true
@@ -1354,6 +1565,8 @@ task.spawn(function()
                 tweenToCFrame(hrp, hum, CFrame.new(sproutPos + Vector3.new(0, 3, 4)), 95, function()
                     return (not env.AutoSproutHop) or env.__BSS_CONVERTING
                 end)
+
+                placeSprinklerAtSprout(sproutPos)
 
                 local noTokenSince = os.clock()
                 local farmStep = 1
