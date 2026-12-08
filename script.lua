@@ -246,6 +246,9 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
         hrp.CFrame = targetCFrame
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
+        if hum then
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+        end
         return true
     end
 
@@ -285,7 +288,7 @@ local function tweenToCFrame(hrp, hum, targetCFrame, speed, cancelCheck)
         curHrp.AssemblyAngularVelocity = Vector3.zero
     end
     if curHum then
-        pcall(function() curHum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+        pcall(function() curHum:ChangeState(Enum.HumanoidStateType.Running) end)
         applyWalkSpeedToHum(curHum)
         stopWalk(curHum, curHrp)
     end
@@ -340,7 +343,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
 end
 
 -- =========================================================
--- CLAIM HIVE ĐẦU TIÊN (SẮP XẾP ĐÚNG THỨ TỰ -> TWEEN PAD -> KÍCH HOẠT)
+-- CLAIM HIVE ĐẦU TIÊN (TOUCHINTEREST + MOVETO + PROMPT + REMOTE)
 -- =========================================================
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
@@ -379,7 +382,7 @@ local function isHiveOccupied(hive)
         if plr ~= LocalPlayer then
             local pSpawn = plr:FindFirstChild("SpawnPos")
             if pSpawn and typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 5 then
-                if (pSpawn.Value.Position - pivotPos).Magnitude <= 14 then
+                if (pSpawn.Value.Position - pivotPos).Magnitude <= 12 then
                     return true
                 end
             end
@@ -389,53 +392,37 @@ local function isHiveOccupied(hive)
     return false
 end
 
-local function findAtlasHivePad(hive)
-    local bestPad = nil
-    local bestPrompt = nil
-    local bestScore = -1
+local function findHiveClaimParts(hive)
+    local parts = {}
+    local prompts = {}
 
     for _, desc in ipairs(hive:GetDescendants()) do
         if desc:IsA("ProximityPrompt") and desc.Enabled then
-            bestPrompt = desc
+            table.insert(prompts, desc)
             if desc.Parent and desc.Parent:IsA("BasePart") then
-                return desc.Parent, desc
+                table.insert(parts, 1, desc.Parent)
             end
         elseif desc:IsA("BasePart") then
-            local score = 0
             local nameLower = string.lower(desc.Name)
-
-            if string.find(nameLower, "hivepad") or string.find(nameLower, "claim") then
-                score += 16
-            end
-            if desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder then
-                score += 12
-            end
-            for _, ch in ipairs(desc:GetChildren()) do
-                if ch:IsA("Decal") or ch:IsA("Texture") or ch:IsA("ProximityPrompt") or ch:IsA("ClickDetector") then
-                    score += 10
-                    break
-                end
-            end
-            if string.find(nameLower, "pad") or string.find(nameLower, "circle") or string.find(nameLower, "spawn") then
-                score += 8
-            end
-            if desc.Size.X >= 3 and desc.Size.Z >= 3 and desc.Size.Y <= 4 then
-                score += 4
-            end
-
-            if score > bestScore then
-                bestScore = score
-                bestPad = desc
+            local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
+            local isCylinder = desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder
+            if hasTouch
+                or isCylinder
+                or string.find(nameLower, "pad")
+                or string.find(nameLower, "claim")
+                or string.find(nameLower, "circle")
+            then
+                table.insert(parts, desc)
             end
         end
     end
 
-    return (bestScore > 0 and bestPad or nil), bestPrompt
+    return parts, prompts
 end
 
-local function getAtlasHiveTargetCFrame(hive)
-    local pad = select(1, findAtlasHivePad(hive))
-    if pad then
+local function getHiveTargetCFrame(hive, claimParts)
+    local pad = claimParts and claimParts[1]
+    if pad and pad:IsA("BasePart") then
         local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.0
         return CFrame.new(pad.Position.X, topY, pad.Position.Z)
     end
@@ -443,39 +430,34 @@ local function getAtlasHiveTargetCFrame(hive)
     return pivot * CFrame.new(0, 3, 9)
 end
 
-local function triggerAtlasClaim(hive, prompt)
-    if prompt and prompt.Enabled then
-        pcall(function()
-            if type(fireproximityprompt) == "function" then
+local function fireTouchOnParts(hrp, claimParts)
+    if not hrp or type(firetouchinterest) ~= "function" then return end
+    for _, part in ipairs(claimParts or {}) do
+        if part and part.Parent and part:IsA("BasePart") then
+            pcall(function()
+                firetouchinterest(hrp, part, 0)
+                task.wait(0.05)
+                firetouchinterest(hrp, part, 1)
+            end)
+        end
+    end
+end
+
+local function triggerClaimActions(hive, prompts, hrp, claimParts)
+    fireTouchOnParts(hrp, claimParts)
+
+    for _, prompt in ipairs(prompts or {}) do
+        if prompt and prompt.Enabled and type(fireproximityprompt) == "function" then
+            pcall(function()
                 fireproximityprompt(prompt)
-            end
-        end)
+            end)
+        end
     end
 
     pcall(function()
         for _, desc in ipairs(hive:GetDescendants()) do
             if desc:IsA("ClickDetector") and type(fireclickdetector) == "function" then
                 fireclickdetector(desc)
-            end
-        end
-    end)
-
-    pcall(function()
-        local pGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if pGui then
-            for _, guiObj in ipairs(pGui:GetDescendants()) do
-                if (guiObj:IsA("TextButton") or guiObj:IsA("ImageButton")) and guiObj.Visible then
-                    local txt = guiObj:IsA("TextButton") and string.lower(guiObj.Text) or ""
-                    local nm = string.lower(guiObj.Name)
-                    if string.find(txt, "claim") or string.find(nm, "claim") then
-                        for _, conn in ipairs(getconnections and getconnections(guiObj.MouseButton1Click) or {}) do
-                            conn:Fire()
-                        end
-                        for _, conn in ipairs(getconnections and getconnections(guiObj.Activated) or {}) do
-                            conn:Fire()
-                        end
-                    end
-                end
             end
         end
     end)
@@ -489,13 +471,21 @@ local function triggerAtlasClaim(hive, prompt)
 
     pcall(function()
         if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
-            claimHiveEvent:FireServer(hiveNum or hive)
+            if hiveNum then
+                claimHiveEvent:FireServer(hiveNum)
+            else
+                claimHiveEvent:FireServer(hive)
+            end
         end
     end)
 
     pcall(function()
         if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
-            playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
+            if hiveNum then
+                playerHiveCmd:FireServer("ClaimHive", hiveNum)
+            else
+                playerHiveCmd:FireServer("ClaimHive", hive)
+            end
         end
     end)
 end
@@ -524,31 +514,29 @@ local function claimFirstAvailableHive()
     end
 
     local hives = getSortedHives(honeycombs)
-    local tried = 0
 
     for _, hive in ipairs(hives) do
-        if not isActive() or tried >= 6 then break end
+        if not isActive() then break end
         if hasClaimedHive() then return true end
 
         if not isHiveOccupied(hive) then
-            tried += 1
-            local _, prompt = findAtlasHivePad(hive)
-            local targetCf = getAtlasHiveTargetCFrame(hive)
+            local claimParts, prompts = findHiveClaimParts(hive)
+            local targetCf = getHiveTargetCFrame(hive, claimParts)
 
-            for _ = 1, 3 do
+            for step = 1, 3 do
                 if not isActive() or hasClaimedHive() then return true end
                 local _, hrp, hum = getChar()
                 if hrp and hum then
                     tweenToCFrame(hrp, hum, targetCf, 95)
-                    hrp.CFrame = targetCf
+                    local jitter = Vector3.new((step - 2) * 1.2, 0, 0)
                     pcall(function()
-                        hum:MoveTo(targetCf.Position)
+                        hum:MoveTo(targetCf.Position + jitter)
                     end)
+                    triggerClaimActions(hive, prompts, hrp, claimParts)
                 end
-                triggerAtlasClaim(hive, prompt)
                 task.wait(0.45)
                 if hasClaimedHive() then
-                    print("[BSS] Đã claim hive đầu tiên:", tostring(hive.Name))
+                    print("[BSS] Đã claim hive thành công:", tostring(hive.Name))
                     return true
                 end
             end
@@ -569,12 +557,12 @@ local function claimHiveFirstOnSproutFound()
         task.wait(0.25)
     end
 
-    for _ = 1, 3 do
+    for _ = 1, 2 do
         if not isActive() then return false end
         if claimFirstAvailableHive() then
             return true
         end
-        task.wait(0.45)
+        task.wait(0.4)
     end
 
     return hasClaimedHive()
