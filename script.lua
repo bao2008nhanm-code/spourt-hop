@@ -386,6 +386,7 @@ local function isHiveClaimedBySomeoneElse(hive)
     return false
 end
 
+-- Tìm tâm vòng tròn claim của tổ (vị trí "Tap Claim Hive")
 local function getHiveClaimPad(hive)
     local bestPad = nil
     local bestScore = -1
@@ -395,20 +396,20 @@ local function getHiveClaimPad(hive)
             local score = 0
             local nameLower = string.lower(desc.Name)
 
+            if desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder then
+                score += 12
+            end
             for _, ch in ipairs(desc:GetChildren()) do
                 if ch:IsA("Decal") or ch:IsA("Texture") then
                     score += 10
                     break
                 end
             end
-            if desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder then
+            if string.find(nameLower, "claim") or string.find(nameLower, "pad") or string.find(nameLower, "circle") or string.find(nameLower, "hive") then
                 score += 8
             end
-            if string.find(nameLower, "pad") or string.find(nameLower, "claim") or string.find(nameLower, "circle") then
-                score += 7
-            end
-            if desc.Size.X >= 3.5 and desc.Size.Z >= 3.5 and desc.Size.Y <= 5 then
-                score += 3
+            if desc.Size.X >= 3 and desc.Size.Z >= 3 and desc.Size.Y <= 4 then
+                score += 4
             end
 
             if score > bestScore then
@@ -431,7 +432,39 @@ local function getHiveTargetCFrame(hive)
     return pivot * CFrame.new(0, 3, 9)
 end
 
-local function fireClaimHiveRemote(hive)
+local function triggerClaimHiveAction(hive)
+    -- 1. Thử kích hoạt prompt/nút "Claim Hive" nếu có trên GUI hoặc ProximityPrompt gần đó
+    pcall(function()
+        local pGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if pGui then
+            for _, guiObj in ipairs(pGui:GetDescendants()) do
+                if (guiObj:IsA("TextButton") or guiObj:IsA("ImageButton")) and guiObj.Visible then
+                    local txt = guiObj:IsA("TextButton") and string.lower(guiObj.Text) or ""
+                    local nm = string.lower(guiObj.Name)
+                    if string.find(txt, "claim") or string.find(nm, "claim") then
+                        for _, conn in ipairs(getconnections and getconnections(guiObj.MouseButton1Click) or {}) do
+                            conn:Fire()
+                        end
+                        for _, conn in ipairs(getconnections and getconnections(guiObj.Activated) or {}) do
+                            conn:Fire()
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    pcall(function()
+        for _, desc in ipairs(hive:GetDescendants()) do
+            if desc:IsA("ProximityPrompt") and desc.Enabled then
+                if type(fireproximityprompt) == "function" then
+                    fireproximityprompt(desc)
+                end
+            end
+        end
+    end)
+
+    -- 2. Bắn remote claim tổ của BSS
     local events = ReplicatedStorage:FindFirstChild("Events")
     if not events then return end
 
@@ -474,7 +507,7 @@ local function claimHive()
     local triedCount = 0
 
     for _, hive in ipairs(hives) do
-        if not isActive() or triedCount >= 3 then break end
+        if not isActive() or triedCount >= 4 then break end
         if hasClaimedHive() then return true end
 
         if not isHiveClaimedBySomeoneElse(hive) then
@@ -484,11 +517,12 @@ local function claimHive()
 
             if hrp and hum then
                 tweenToCFrame(hrp, hum, targetCf, 95)
-                task.wait(0.45)
+                -- Đứng yên trên vòng tròn claim để game bật prompt / nhận vị trí
+                task.wait(0.75)
             end
 
-            fireClaimHiveRemote(hive)
-            task.wait(0.75)
+            triggerClaimHiveAction(hive)
+            task.wait(0.85)
 
             if hasClaimedHive() then
                 print("[BSS] Đã claim hive:", tostring(hive.Name))
@@ -1195,7 +1229,7 @@ task.spawn(function()
                 continue
             end
 
-            -- Thử claim hive gọn 1 lần rồi qua thẳng sprout loot để không bị kẹt
+            -- Thử claim hive trên vòng tròn trống trước khi qua sprout
             ensureClaimedHiveBeforeMove()
 
             env.__BSS_SPROUT_MODE = true
