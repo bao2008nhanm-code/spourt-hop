@@ -340,8 +340,55 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
 end
 
 -- =========================================================
--- CLAIM HIVE (ATLAS STYLE: LỌC TỔ TRỐNG CHÍNH XÁC + PAD + PROMPT + REMOTE)
+-- CLAIM HIVE (ĐIỀN TÊN REMOTE VÀ THAM SỐ CHÍNH XÁC TẠI ĐÂY)
 -- =========================================================
+local CustomClaimConfig = {
+    -- Ví dụ đường dẫn tính từ ReplicatedStorage: "Events.ClaimHive" hoặc "Events.PlayerHiveCommand"
+    RemotePath = nil,
+    -- "FireServer" cho RemoteEvent, hoặc "InvokeServer" cho RemoteFunction
+    Method = "FireServer",
+    -- Nếu remote cần tham số lệnh đầu (ví dụ "ClaimHive"), điền chuỗi vào đây; nếu không cần thì để nil
+    CommandArg = nil,
+    -- true nếu gửi số tổ (1..6), false nếu không gửi số tổ
+    IncludeHiveNumber = true,
+    -- true nếu gửi kèm instance hive
+    PassHiveInstance = false,
+    -- Mảng tham số cố định thêm nếu có (ví dụ { "Arg1", 2 })
+    ExtraArgs = {}
+}
+
+local function resolveRemoteByPath(pathStr)
+    if type(pathStr) ~= "string" or pathStr == "" then
+        return nil
+    end
+    local current = ReplicatedStorage
+    for seg in string.gmatch(pathStr, "[^%.]+") do
+        if not current then return nil end
+        current = current:FindFirstChild(seg)
+    end
+    return current
+end
+
+local function buildClaimArgs(hive)
+    local args = {}
+    if CustomClaimConfig.CommandArg ~= nil then
+        table.insert(args, CustomClaimConfig.CommandArg)
+    end
+    local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
+    if CustomClaimConfig.IncludeHiveNumber and hiveNum then
+        table.insert(args, hiveNum)
+    end
+    if CustomClaimConfig.PassHiveInstance then
+        table.insert(args, hive)
+    end
+    if type(CustomClaimConfig.ExtraArgs) == "table" then
+        for _, v in ipairs(CustomClaimConfig.ExtraArgs) do
+            table.insert(args, v)
+        end
+    end
+    return args
+end
+
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
     if spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 5 then
@@ -444,6 +491,19 @@ local function getAtlasHiveTargetCFrame(hive)
 end
 
 local function triggerAtlasClaim(hive, prompt)
+    local args = buildClaimArgs(hive)
+    local customRemote = resolveRemoteByPath(CustomClaimConfig.RemotePath)
+
+    if customRemote then
+        pcall(function()
+            if customRemote:IsA("RemoteEvent") then
+                customRemote:FireServer(table.unpack(args))
+            elseif customRemote:IsA("RemoteFunction") then
+                customRemote:InvokeServer(table.unpack(args))
+            end
+        end)
+    end
+
     if prompt and prompt.Enabled then
         pcall(function()
             if type(fireproximityprompt) == "function" then
@@ -460,44 +520,24 @@ local function triggerAtlasClaim(hive, prompt)
         end
     end)
 
-    pcall(function()
-        local pGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-        if pGui then
-            for _, guiObj in ipairs(pGui:GetDescendants()) do
-                if (guiObj:IsA("TextButton") or guiObj:IsA("ImageButton")) and guiObj.Visible then
-                    local txt = guiObj:IsA("TextButton") and string.lower(guiObj.Text) or ""
-                    local nm = string.lower(guiObj.Name)
-                    if string.find(txt, "claim") or string.find(nm, "claim") then
-                        for _, conn in ipairs(getconnections and getconnections(guiObj.MouseButton1Click) or {}) do
-                            conn:Fire()
-                        end
-                        for _, conn in ipairs(getconnections and getconnections(guiObj.Activated) or {}) do
-                            conn:Fire()
-                        end
-                    end
-                end
-            end
-        end
-    end)
-
     local events = ReplicatedStorage:FindFirstChild("Events")
-    if not events then return end
+    if events and not customRemote then
+        local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
+        local claimHiveEvent = events:FindFirstChild("ClaimHive")
+        local playerHiveCmd = events:FindFirstChild("PlayerHiveCommand")
 
-    local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
-    local claimHiveEvent = events:FindFirstChild("ClaimHive")
-    local playerHiveCmd = events:FindFirstChild("PlayerHiveCommand")
+        pcall(function()
+            if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
+                claimHiveEvent:FireServer(hiveNum or hive)
+            end
+        end)
 
-    pcall(function()
-        if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
-            claimHiveEvent:FireServer(hiveNum or hive)
-        end
-    end)
-
-    pcall(function()
-        if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
-            playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
-        end
-    end)
+        pcall(function()
+            if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
+                playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
+            end
+        end)
+    end
 end
 
 local function claimHive()
@@ -536,7 +576,7 @@ local function claimHive()
             task.wait(0.85)
 
             if hasClaimedHive() then
-                print("[BSS] Đã claim hive kiểu Atlas:", tostring(hive.Name))
+                print("[BSS] Đã claim hive:", tostring(hive.Name))
                 return true
             end
         end
