@@ -343,7 +343,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
 end
 
 -- =========================================================
--- CLAIM HIVE ĐẦU TIÊN (TÌM ĐÚNG BỆ/TOUCH + WALK/TOUCH + REMOTE)
+-- CLAIM HIVE ĐẦU TIÊN (RE-TOUCH PAD + MOVETO + PROMPT + REMOTE)
 -- =========================================================
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
@@ -418,6 +418,7 @@ local function collectHiveClaimTargets(hive)
                 or string.find(n, "claim")
                 or string.find(n, "circle")
                 or string.find(n, "plate")
+                or string.find(n, "hive")
             then
                 table.insert(parts, desc)
             end
@@ -445,7 +446,7 @@ local function fireAllClaimMechanisms(hive, parts, prompts, clickDetectors)
             if part and part.Parent and part:IsA("BasePart") then
                 pcall(function()
                     firetouchinterest(hrp, part, 0)
-                    task.wait(0.04)
+                    task.wait(0.03)
                     firetouchinterest(hrp, part, 1)
                 end)
             end
@@ -534,8 +535,11 @@ local function claimFirstAvailableHive()
                     pcall(function()
                         curHum:ChangeState(Enum.HumanoidStateType.Running)
                     end)
-                    local stepOffset = Vector3.new(((attempt % 2 == 0) and 1.5 or -1.5), 0, 0)
+                    -- Nhấc nhẹ rồi hạ xuống đúng mặt pad để làm mới va chạm vật lý
+                    curHrp.CFrame = standCf * CFrame.new(0, 2.2, 0)
+                    task.wait(0.06)
                     curHrp.CFrame = standCf
+                    local stepOffset = Vector3.new(((attempt % 2 == 0) and 1.4 or -1.4), 0, 0)
                     pcall(function()
                         curHum:MoveTo(standCf.Position + stepOffset)
                     end)
