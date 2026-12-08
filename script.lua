@@ -339,6 +339,9 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
     return false
 end
 
+-- =========================================================
+-- CLAIM HIVE (KIỂU ATLAS: TÌM PAD/PROMPT -> TWEEN -> KÍCH HOẠT)
+-- =========================================================
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
     if spawnPos and typeof(spawnPos.Value) == "CFrame" and spawnPos.Value.Position.Magnitude > 5 then
@@ -358,7 +361,7 @@ local function hasClaimedHive()
     return false
 end
 
-local function isHiveClaimedBySomeoneElse(hive)
+local function isHiveOccupied(hive)
     local owner = hive:FindFirstChild("Owner")
     if owner and owner.Value ~= nil then
         local val = owner.Value
@@ -396,12 +399,18 @@ local function isHiveClaimedBySomeoneElse(hive)
     return false
 end
 
-local function getHiveClaimPad(hive)
-    local bestPad = nil
+local function findHiveClaimTarget(hive)
+    local bestPart = nil
+    local bestPrompt = nil
     local bestScore = -1
 
     for _, desc in ipairs(hive:GetDescendants()) do
-        if desc:IsA("BasePart") then
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
+            bestPrompt = desc
+            if desc.Parent and desc.Parent:IsA("BasePart") then
+                return desc.Parent, desc
+            end
+        elseif desc:IsA("BasePart") then
             local score = 0
             local nameLower = string.lower(desc.Name)
 
@@ -409,39 +418,47 @@ local function getHiveClaimPad(hive)
                 score += 12
             end
             for _, ch in ipairs(desc:GetChildren()) do
-                if ch:IsA("Decal") or ch:IsA("Texture") then
+                if ch:IsA("Decal") or ch:IsA("Texture") or ch:IsA("ProximityPrompt") then
                     score += 10
                     break
                 end
             end
-            if string.find(nameLower, "claim") or string.find(nameLower, "pad") or string.find(nameLower, "circle") or string.find(nameLower, "hive") then
+            if string.find(nameLower, "claim") or string.find(nameLower, "pad") or string.find(nameLower, "circle") then
                 score += 8
             end
             if desc.Size.X >= 3 and desc.Size.Z >= 3 and desc.Size.Y <= 4 then
-                score += 4
+                score += 3
             end
 
             if score > bestScore then
                 bestScore = score
-                bestPad = desc
+                bestPart = desc
             end
         end
     end
 
-    return bestScore > 0 and bestPad or nil
+    return (bestScore > 0 and bestPart or nil), bestPrompt
 end
 
-local function getHiveTargetCFrame(hive)
-    local pad = getHiveClaimPad(hive)
-    if pad then
-        local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.0
-        return CFrame.new(pad.Position.X, topY, pad.Position.Z)
+local function getHiveClaimCFrame(hive)
+    local padPart = select(1, findHiveClaimTarget(hive))
+    if padPart then
+        local topY = padPart.Position.Y + (padPart.Size.Y * 0.5) + 3.0
+        return CFrame.new(padPart.Position.X, topY, padPart.Position.Z)
     end
     local pivot = hive:GetPivot()
     return pivot * CFrame.new(0, 3, 9)
 end
 
-local function triggerClaimHiveAction(hive)
+local function activateClaimHive(hive, prompt)
+    if prompt and prompt.Enabled then
+        pcall(function()
+            if type(fireproximityprompt) == "function" then
+                fireproximityprompt(prompt)
+            end
+        end)
+    end
+
     pcall(function()
         local pGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
         if pGui then
@@ -462,16 +479,6 @@ local function triggerClaimHiveAction(hive)
         end
     end)
 
-    pcall(function()
-        for _, desc in ipairs(hive:GetDescendants()) do
-            if desc:IsA("ProximityPrompt") and desc.Enabled then
-                if type(fireproximityprompt) == "function" then
-                    fireproximityprompt(desc)
-                end
-            end
-        end
-    end)
-
     local events = ReplicatedStorage:FindFirstChild("Events")
     if not events then return end
 
@@ -481,21 +488,13 @@ local function triggerClaimHiveAction(hive)
 
     pcall(function()
         if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
-            if hiveNum then
-                claimHiveEvent:FireServer(hiveNum)
-            else
-                claimHiveEvent:FireServer(hive)
-            end
+            claimHiveEvent:FireServer(hiveNum or hive)
         end
     end)
 
     pcall(function()
         if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
-            if hiveNum then
-                playerHiveCmd:FireServer("ClaimHive", hiveNum)
-            else
-                playerHiveCmd:FireServer("ClaimHive", hive)
-            end
+            playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
         end
     end)
 end
@@ -510,24 +509,23 @@ local function claimHive()
         return false
     end
 
-    local hives = honeycombs:GetChildren()
-    local triedCount = 0
-
-    for _, hive in ipairs(hives) do
-        if not isActive() or triedCount >= 5 then break end
+    local tried = 0
+    for _, hive in ipairs(honeycombs:GetChildren()) do
+        if not isActive() or tried >= 4 then break end
         if hasClaimedHive() then return true end
 
-        if not isHiveClaimedBySomeoneElse(hive) then
-            triedCount += 1
-            local targetCf = getHiveTargetCFrame(hive)
+        if not isHiveOccupied(hive) then
+            tried += 1
+            local _, prompt = findHiveClaimTarget(hive)
+            local targetCf = getHiveClaimCFrame(hive)
             local _, hrp, hum = getChar()
 
             if hrp and hum then
                 tweenToCFrame(hrp, hum, targetCf, 95)
-                task.wait(0.8)
+                task.wait(0.75)
             end
 
-            triggerClaimHiveAction(hive)
+            activateClaimHive(hive, prompt)
             task.wait(0.85)
 
             if hasClaimedHive() then
@@ -850,6 +848,9 @@ local function isTargetToken(tokenPart)
     if not tokenPart or not tokenPart.Parent then
         return false
     end
+    if env.UseTokenFilter == false then
+        return true
+    end
     for _, child in ipairs(tokenPart:GetChildren()) do
         if child:IsA("Decal") and child.Texture ~= "" then
             local assetId = string.match(child.Texture, "%d+")
@@ -1137,18 +1138,64 @@ task.spawn(function()
     end
 end)
 
-task.spawn(function()
-    while task.wait(0.25) do
-        if not isActive() then break end
-        if env.AutoDig and not env.__BSS_HOPPING then
+-- =========================================================
+-- FIX AUTO DIG: TỰ TRANG BỊ TOOL + BẮN CLICK / ACTIVATE / TOOLCOLLECT
+-- =========================================================
+local function getOrEquipCollectorTool(char, hum)
+    if not char or not hum then return nil end
+
+    local equipped = char:FindFirstChildOfClass("Tool")
+    if equipped then
+        return equipped
+    end
+
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, item in ipairs(backpack:GetChildren()) do
+            if item:IsA("Tool") then
+                pcall(function()
+                    hum:EquipTool(item)
+                end)
+                return item
+            end
+        end
+    end
+
+    return nil
+end
+
+local function performAutoDig()
+    local char, _, hum = getChar()
+    if not char or not hum then return end
+
+    local tool = getOrEquipCollectorTool(char, hum)
+    if tool then
+        pcall(function()
+            tool:Activate()
+        end)
+
+        local clickEvent = tool:FindFirstChild("ClickEvent", true)
+        if clickEvent and clickEvent:IsA("RemoteEvent") then
             pcall(function()
-                local char = LocalPlayer.Character
-                local tool = char and char:FindFirstChildOfClass("Tool")
-                local clickEvent = tool and tool:FindFirstChild("ClickEvent")
-                if clickEvent and clickEvent:IsA("RemoteEvent") then
-                    clickEvent:FireServer()
-                end
+                clickEvent:FireServer()
             end)
+        end
+    end
+
+    local events = ReplicatedStorage:FindFirstChild("Events")
+    local toolCollect = events and events:FindFirstChild("ToolCollect")
+    if toolCollect and toolCollect:IsA("RemoteEvent") then
+        pcall(function()
+            toolCollect:FireServer()
+        end)
+    end
+end
+
+task.spawn(function()
+    while task.wait(0.15) do
+        if not isActive() then break end
+        if env.AutoDig and not env.__BSS_HOPPING and not env.__BSS_CONVERTING then
+            pcall(performAutoDig)
         end
     end
 end)
@@ -1192,7 +1239,7 @@ task.spawn(function()
     end
 end)
 
--- Luồng chính: Nhận diện server có Sprout -> Claim hive trống -> Tween tới Sprout -> Chạy bộ farm & loot token
+-- Luồng chính: Nhận diện server có Sprout -> Claim hive kiểu Atlas -> Tween tới Sprout -> Chạy bộ farm & loot token
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -1248,7 +1295,7 @@ task.spawn(function()
                 continue
             end
 
-            -- Thấy server có sprout thì ưu tiên claim hive trống trước
+            -- Claim hive kiểu Atlas trước khi qua sprout
             ensureClaimedHiveBeforeMove()
 
             env.__BSS_SPROUT_MODE = true
