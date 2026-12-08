@@ -14,7 +14,7 @@ local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-h
 local SIGNAL_FILE = "bss_sprout_signal.json"
 local VISITED_FILE = "bss_visited_servers.json"
 local SIGNAL_MAX_AGE = 45
-local VISITED_TTL = 1800
+local VISITED_TTL = 720
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
@@ -80,7 +80,6 @@ end
 
 local function saveVisitedToDisk()
     if not canFileSync() then return end
-    loadVisitedFromDisk()
     local now = os.time()
     local trimmed = {}
     for jid, ts in pairs(env.__BSS_VISITED_SERVERS) do
@@ -103,7 +102,6 @@ end
 local function isServerVisited(jid)
     if type(jid) ~= "string" or jid == "" then return false end
     if jid == JobId then return true end
-    loadVisitedFromDisk()
     local ts = tonumber(env.__BSS_VISITED_SERVERS[jid])
     if not ts then return false end
     if (os.time() - ts) > VISITED_TTL then
@@ -1331,16 +1329,16 @@ local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
     end)
 
     local waited = 0
-    while waited < 3.2 do
+    while waited < 1.8 do
         if teleportFailedFlag then
             env.__BSS_HOPPING = false
             return false
         end
-        task.wait(0.2)
-        waited += 0.2
+        task.wait(0.15)
+        waited += 0.15
     end
 
-    task.wait(1.5)
+    task.wait(1.0)
     env.__BSS_HOPPING = false
     return true
 end
@@ -1375,19 +1373,15 @@ local function fetchServersByOrder(sortDir, maxPages, seenIds)
                 and not isServerVisited(srv.id)
                 and playing
                 and maxPlayers
-                and playing < (maxPlayers - 1)
+                and playing < maxPlayers
             then
                 seenIds[srv.id] = true
-                if playing >= 3 then
+                if playing >= 2 and playing < maxPlayers then
                     table.insert(activeMidServers, srv)
                 else
                     table.insert(otherServers, srv)
                 end
             end
-        end
-
-        if #activeMidServers >= 15 then
-            break
         end
 
         if decoded.nextPageCursor and decoded.nextPageCursor ~= "" then
@@ -1417,9 +1411,12 @@ local function fetchCandidateServers()
     local secondaryDir = (primaryDir == "Desc") and "Asc" or "Desc"
     env.__BSS_HOP_DIRECTION = secondaryDir
 
-    local servers = fetchServersByOrder(primaryDir, 6, seenIds)
-    if #servers == 0 then
-        servers = fetchServersByOrder(secondaryDir, 6, seenIds)
+    local servers = fetchServersByOrder(primaryDir, 5, seenIds)
+    if #servers < 5 then
+        local extra = fetchServersByOrder(secondaryDir, 5, seenIds)
+        for _, srv in ipairs(extra) do
+            table.insert(servers, srv)
+        end
     end
 
     return servers
@@ -1436,51 +1433,25 @@ local function serverHop(forceSearch)
 
     local candidates = fetchCandidateServers()
     if #candidates == 0 then
-        warn("[BSS] Đã quét hết server mới chưa đi qua trong 30 phút gần đây, chờ 5 giây rồi quét lại...")
-        task.wait(5.0)
-        env.__BSS_HOPPING = false
-        return
+        env.__BSS_VISITED_SERVERS = {}
+        if JobId and JobId ~= "" then
+            env.__BSS_VISITED_SERVERS[JobId] = os.time()
+        end
+        saveVisitedToDisk()
+        candidates = fetchCandidateServers()
     end
 
-    for _, srv in ipairs(candidates) do
-        if not isActive() or not env.AutoSproutHop then
-            env.__BSS_HOPPING = false
-            return
-        end
-
-        if isServerVisited(srv.id) then
-            continue
-        end
-
-        if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
-            local sig = readLatestSproutSignal()
-            if sig then
+    if #candidates > 0 then
+        for _, srv in ipairs(candidates) do
+            if not isActive() or not env.AutoSproutHop then
                 env.__BSS_HOPPING = false
-                joinSpecificServer(sig.placeId, sig.jobId, sig.key)
                 return
             end
-        end
 
-        if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
-            env.__BSS_HOPPING = false
-            return
-        end
-
-        markServerVisited(srv.id)
-        lastAttemptedJobId = srv.id
-        teleportFailedFlag = false
-        queueNextServerRun()
-        print("[BSS] Hop tới server mới:", string.sub(tostring(srv.id), 1, 8), "| Người chơi:", tostring(srv.playing))
-
-        pcall(function()
-            TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
-        end)
-
-        local waited = 0
-        while waited < 3.2 do
-            if teleportFailedFlag then
-                break
+            if isServerVisited(srv.id) then
+                continue
             end
+
             if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
                 local sig = readLatestSproutSignal()
                 if sig then
@@ -1489,21 +1460,57 @@ local function serverHop(forceSearch)
                     return
                 end
             end
+
             if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
                 env.__BSS_HOPPING = false
                 return
             end
-            task.wait(0.2)
-            waited += 0.2
-        end
 
-        if not teleportFailedFlag then
-            task.wait(1.5)
-            env.__BSS_HOPPING = false
-            return
+            markServerVisited(srv.id)
+            lastAttemptedJobId = srv.id
+            teleportFailedFlag = false
+            queueNextServerRun()
+            print("[BSS] Hop tới server:", string.sub(tostring(srv.id), 1, 8), "| Người chơi:", tostring(srv.playing))
+
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
+            end)
+
+            local waited = 0
+            while waited < 1.5 do
+                if teleportFailedFlag then
+                    break
+                end
+                if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
+                    local sig = readLatestSproutSignal()
+                    if sig then
+                        env.__BSS_HOPPING = false
+                        joinSpecificServer(sig.placeId, sig.jobId, sig.key)
+                        return
+                    end
+                end
+                if not forceSearch and (env.__BSS_SPROUT_SPOTTED or findActiveSprout()) then
+                    env.__BSS_HOPPING = false
+                    return
+                end
+                task.wait(0.15)
+                waited += 0.15
+            end
+
+            if not teleportFailedFlag then
+                task.wait(1.0)
+                env.__BSS_HOPPING = false
+                return
+            end
         end
     end
 
+    queueNextServerRun()
+    print("[BSS] Đang chuyển server qua Teleport dự phòng...")
+    pcall(function()
+        TeleportService:Teleport(PlaceId, LocalPlayer)
+    end)
+    task.wait(1.5)
     env.__BSS_HOPPING = false
 end
 
