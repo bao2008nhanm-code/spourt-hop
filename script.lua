@@ -14,7 +14,7 @@ local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-h
 local SIGNAL_FILE = "bss_sprout_signal.json"
 local VISITED_FILE = "bss_visited_servers.json"
 local SIGNAL_MAX_AGE = 45
-local VISITED_TTL = 600
+local VISITED_TTL = 900
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
@@ -50,6 +50,7 @@ env.__BSS_NO_HONEYCOMB_WARNED = false
 env.__BSS_CLAIMED_HIVE_CF = env.__BSS_CLAIMED_HIVE_CF or nil
 env.__BSS_VISITED_SERVERS = env.__BSS_VISITED_SERVERS or {}
 env.__BSS_USED_SIGNALS = env.__BSS_USED_SIGNALS or {}
+env.__BSS_HOP_DIRECTION = env.__BSS_HOP_DIRECTION or "Desc"
 
 local function canFileSync()
     return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
@@ -959,6 +960,7 @@ local function queueNextServerRun()
             g.AutoConvert = %s
             g.AutoSproutHop = %s
             g.WalkSpeed = %s
+            g.__BSS_HOPPING = false
             g.__BSS_CLAIM_TRIED_IN_SERVER = false
             g.__BSS_CLAIMED_HIVE_CF = nil
 
@@ -1325,10 +1327,14 @@ local function fetchCandidateServers()
     local seenIds = {}
     local cursor = ""
 
-    for _ = 1, 3 do
+    local sortDir = (env.__BSS_HOP_DIRECTION == "Asc") and "Asc" or "Desc"
+    env.__BSS_HOP_DIRECTION = (sortDir == "Desc") and "Asc" or "Desc"
+
+    for _ = 1, 4 do
         local url = string.format(
-            "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true%s",
+            "https://games.roblox.com/v1/games/%s/servers/Public?sortOrder=%s&limit=100&excludeFullGames=true%s",
             tostring(PlaceId),
+            sortDir,
             cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
         )
         local ok, res = pcall(function()
@@ -1449,7 +1455,6 @@ local function serverHop(forceSearch)
         end
     end
 
-    -- Nếu mọi server ứng viên trong danh sách đã đều nằm trong lịch sử đã thăm, xóa lịch sử cũ để tiếp tục xoay vòng mới
     env.__BSS_VISITED_SERVERS = {}
     if JobId and JobId ~= "" then
         env.__BSS_VISITED_SERVERS[JobId] = os.time()
