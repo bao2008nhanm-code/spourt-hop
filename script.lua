@@ -506,7 +506,7 @@ local function placeSprinklerAtSprout(targetPos)
 end
 
 -- =========================================================
--- CLAIM HIVE + SCANNER DỰ PHÒNG
+-- CLAIM HIVE (CHUẨN HÓA THEO LUỒNG TÌM TỔ TRỐNG + ĐỨNG PAD + XÁC THỰC)
 -- =========================================================
 local function matchesLocalPlayerValue(val)
     if val == nil then return false end
@@ -518,30 +518,32 @@ local function matchesLocalPlayerValue(val)
         or string.find(string.lower(s), string.lower(LocalPlayer.Name), 1, true) ~= nil
 end
 
+local function extractCFrameFromValue(v)
+    if typeof(v) == "CFrame" and v.Position.Magnitude > 5 then
+        return v
+    elseif typeof(v) == "Vector3" and v.Magnitude > 5 then
+        return CFrame.new(v)
+    elseif typeof(v) == "Instance" then
+        if v:IsA("BasePart") then
+            return v.CFrame * CFrame.new(0, 3, 0)
+        elseif v:IsA("Model") then
+            return v:GetPivot() * CFrame.new(0, 3, 0)
+        end
+    end
+    return nil
+end
+
 local function getSpawnCFrameOrPos()
     for _, child in ipairs(LocalPlayer:GetChildren()) do
         if child:IsA("ValueBase") and (string.find(string.lower(child.Name), "spawn") or string.find(string.lower(child.Name), "hive")) then
-            local v = child.Value
-            if typeof(v) == "CFrame" and v.Position.Magnitude > 5 then
-                return v
-            elseif typeof(v) == "Vector3" and v.Magnitude > 5 then
-                return CFrame.new(v)
-            elseif typeof(v) == "Instance" then
-                if v:IsA("BasePart") then
-                    return v.CFrame * CFrame.new(0, 3, 0)
-                elseif v:IsA("Model") then
-                    return v:GetPivot() * CFrame.new(0, 3, 0)
-                end
-            end
+            local cf = extractCFrameFromValue(child.Value)
+            if cf then return cf end
         end
     end
 
     local attrSpawn = LocalPlayer:GetAttribute("SpawnPos") or LocalPlayer:GetAttribute("HivePos")
-    if typeof(attrSpawn) == "CFrame" and attrSpawn.Position.Magnitude > 5 then
-        return attrSpawn
-    elseif typeof(attrSpawn) == "Vector3" and attrSpawn.Magnitude > 5 then
-        return CFrame.new(attrSpawn)
-    end
+    local attrCf = extractCFrameFromValue(attrSpawn)
+    if attrCf then return attrCf end
 
     if typeof(env.__BSS_CLAIMED_HIVE_CF) == "CFrame" then
         return env.__BSS_CLAIMED_HIVE_CF
@@ -569,24 +571,16 @@ local function isHiveOwnedByLocalPlayer(hive)
         return true
     end
 
+    local mySpawnCf = getSpawnCFrameOrPos()
+    if mySpawnCf and (hive:GetPivot().Position - mySpawnCf.Position).Magnitude <= 14 then
+        return true
+    end
+
     return false
 end
 
 local function hasClaimedHive()
-    for _, child in ipairs(LocalPlayer:GetChildren()) do
-        if child:IsA("ValueBase") and (string.find(string.lower(child.Name), "spawn") or string.find(string.lower(child.Name), "hive")) then
-            local v = child.Value
-            if (typeof(v) == "CFrame" and v.Position.Magnitude > 5)
-                or (typeof(v) == "Vector3" and v.Magnitude > 5)
-                or (typeof(v) == "Instance") then
-                return true
-            end
-        end
-    end
-
-    local attrSpawn = LocalPlayer:GetAttribute("SpawnPos") or LocalPlayer:GetAttribute("HivePos")
-    if (typeof(attrSpawn) == "CFrame" and attrSpawn.Position.Magnitude > 5)
-        or (typeof(attrSpawn) == "Vector3" and attrSpawn.Magnitude > 5) then
+    if getSpawnCFrameOrPos() ~= nil then
         return true
     end
 
@@ -599,7 +593,7 @@ local function hasClaimedHive()
         end
     end
 
-    return typeof(env.__BSS_CLAIMED_HIVE_CF) == "CFrame"
+    return false
 end
 
 local function isHiveOccupied(hive)
@@ -627,13 +621,8 @@ local function isHiveOccupied(hive)
         if plr ~= LocalPlayer then
             local pSpawn = plr:FindFirstChild("SpawnPos")
             if pSpawn then
-                local pos = nil
-                if typeof(pSpawn.Value) == "CFrame" and pSpawn.Value.Position.Magnitude > 5 then
-                    pos = pSpawn.Value.Position
-                elseif typeof(pSpawn.Value) == "Vector3" and pSpawn.Value.Magnitude > 5 then
-                    pos = pSpawn.Value
-                end
-                if pos and (pos - pivotPos).Magnitude <= 10 then
+                local cf = extractCFrameFromValue(pSpawn.Value)
+                if cf and (cf.Position - pivotPos).Magnitude <= 12 then
                     return true
                 end
             end
@@ -657,36 +646,6 @@ local function getSortedHoneycombs()
         return tostring(a.Name) < tostring(b.Name)
     end)
     return list
-end
-
-local function scanHiveAndRemotesOnce(sampleHive)
-    print("========== [BSS SCAN] HIVE & REMOTES ==========")
-    if sampleHive then
-        print("Hive mẫu:", sampleHive:GetFullName())
-        for _, desc in ipairs(sampleHive:GetDescendants()) do
-            if desc:IsA("BasePart") then
-                local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
-                local n = string.lower(desc.Name)
-                if hasTouch or string.find(n, "pad") or string.find(n, "claim") or string.find(n, "circle") or string.find(n, "plate") or string.find(n, "hive") then
-                    print("  Part:", desc:GetFullName(), "| Touch:", tostring(hasTouch), "| Pos:", tostring(desc.Position))
-                end
-            elseif desc:IsA("ProximityPrompt") or desc:IsA("ClickDetector") then
-                print("  Interact:", desc.ClassName, desc:GetFullName())
-            end
-        end
-    end
-
-    local events = ReplicatedStorage:FindFirstChild("Events")
-    if events then
-        for _, obj in ipairs(events:GetDescendants()) do
-            if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-                local n = string.lower(obj.Name)
-                if string.find(n, "hive") or string.find(n, "claim") or string.find(n, "spawn") or string.find(n, "player") then
-                    print("  Remote:", obj.ClassName, obj:GetFullName())
-                end
-            end
-        end
-    end
 end
 
 local function collectHiveTargets(hive)
@@ -781,30 +740,19 @@ local function fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
     end
 
     local hiveNum = tonumber(string.match(tostring(hive.Name), "%d+"))
-    local searchRoots = {}
     local events = ReplicatedStorage:FindFirstChild("Events")
     if events then
-        table.insert(searchRoots, events)
-    end
-    table.insert(searchRoots, ReplicatedStorage)
+        local claimRemote = events:FindFirstChild("ClaimHive")
+        if claimRemote and claimRemote:IsA("RemoteEvent") then
+            pcall(function() claimRemote:FireServer(hiveNum or hive) end)
+            pcall(function() claimRemote:FireServer(hive.Name) end)
+        elseif claimRemote and claimRemote:IsA("RemoteFunction") then
+            pcall(function() claimRemote:InvokeServer(hiveNum or hive) end)
+        end
 
-    local firedRemotes = {}
-    for _, root in ipairs(searchRoots) do
-        for _, obj in ipairs(root:GetDescendants()) do
-            if not firedRemotes[obj] and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
-                local n = string.lower(obj.Name)
-                if string.find(n, "hive") or string.find(n, "claim") then
-                    firedRemotes[obj] = true
-                    if obj:IsA("RemoteEvent") then
-                        pcall(function() obj:FireServer(hiveNum or hive) end)
-                        pcall(function() obj:FireServer(hive.Name) end)
-                        pcall(function() obj:FireServer("ClaimHive", hiveNum or hive) end)
-                    elseif obj:IsA("RemoteFunction") then
-                        pcall(function() obj:InvokeServer(hiveNum or hive) end)
-                        pcall(function() obj:InvokeServer("ClaimHive", hiveNum or hive) end)
-                    end
-                end
-            end
+        local hiveCmd = events:FindFirstChild("PlayerHiveCommand")
+        if hiveCmd and hiveCmd:IsA("RemoteEvent") then
+            pcall(function() hiveCmd:FireServer("ClaimHive", hiveNum or hive) end)
         end
     end
 end
@@ -826,13 +774,6 @@ local function claimFirstAvailableHive()
     env.__BSS_CLAIMING = true
     local okClaim = pcall(function()
         local hives = getSortedHoneycombs()
-        local firstFreeHive = nil
-        local stepOffsets = {
-            Vector3.new(0, 0, 0),
-            Vector3.new(1.2, 0, 0),
-            Vector3.new(-1.2, 0, 0)
-        }
-
         for _, hive in ipairs(hives) do
             if not isActive() then break end
             if hasClaimedHive() then
@@ -840,53 +781,36 @@ local function claimFirstAvailableHive()
             end
 
             if not isHiveOccupied(hive) then
-                firstFreeHive = firstFreeHive or hive
                 local parts, prompts, clickDetectors = collectHiveTargets(hive)
                 local standCf = getHiveStandCFrame(hive, parts)
 
                 local _, hrp, hum = getChar()
                 if hrp and hum then
-                    tweenToCFrame(hrp, hum, standCf, 48)
+                    tweenToCFrame(hrp, hum, standCf, 54)
                 end
 
-                for _, off in ipairs(stepOffsets) do
-                    if not isActive() or hasClaimedHive() then
-                        return
-                    end
-                    local _, curHrp, curHum = getChar()
-                    if curHrp then
-                        curHrp.Anchored = false
-                        curHrp.CFrame = CFrame.new(standCf.Position + off)
-                        curHrp.AssemblyLinearVelocity = Vector3.zero
-                    end
-                    if curHum then
-                        pcall(function()
-                            curHum:ChangeState(Enum.HumanoidStateType.Running)
-                            curHum:MoveTo(standCf.Position + off)
-                        end)
-                    end
-
-                    fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
-                    task.wait(0.32)
-
-                    if hasClaimedHive() then
-                        print("[BSS] Claim thành công tại:", tostring(hive.Name))
-                        return
-                    end
+                local _, curHrp, curHum = getChar()
+                if curHrp then
+                    curHrp.Anchored = false
+                    curHrp.CFrame = standCf
+                    curHrp.AssemblyLinearVelocity = Vector3.zero
+                end
+                if curHum then
+                    pcall(function()
+                        curHum:ChangeState(Enum.HumanoidStateType.Running)
+                        curHum:MoveTo(standCf.Position)
+                    end)
                 end
 
-                local afterHrp = select(2, getChar())
-                if afterHrp and (afterHrp.Position - standCf.Position).Magnitude <= 8.0 and not isHiveOccupied(hive) then
+                fireHiveClaimBundle(hive, parts, prompts, clickDetectors)
+                task.wait(0.45)
+
+                if hasClaimedHive() then
                     env.__BSS_CLAIMED_HIVE_CF = standCf
-                    print("[BSS] Đã gắn điểm nhận tổ dự phòng tại:", tostring(hive.Name))
+                    print("[BSS] Claim thành công tổ:", tostring(hive.Name))
                     return
                 end
             end
-        end
-
-        if not env.__BSS_CLAIM_TRIED_IN_SERVER and not hasClaimedHive() then
-            env.__BSS_CLAIM_TRIED_IN_SERVER = true
-            pcall(scanHiveAndRemotesOnce, firstFreeHive or hives[1])
         end
     end)
 
