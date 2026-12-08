@@ -340,7 +340,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
 end
 
 -- =========================================================
--- CLAIM HIVE (KIỂU ATLAS: TÌM PAD/PROMPT -> TWEEN -> KÍCH HOẠT)
+-- CLAIM HIVE (ATLAS STYLE: PAD + PROMPT + MOVETO + REMOTE)
 -- =========================================================
 local function hasClaimedHive()
     local spawnPos = LocalPlayer:FindFirstChild("SpawnPos")
@@ -399,8 +399,8 @@ local function isHiveOccupied(hive)
     return false
 end
 
-local function findHiveClaimTarget(hive)
-    local bestPart = nil
+local function findAtlasHivePad(hive)
+    local bestPad = nil
     local bestPrompt = nil
     local bestScore = -1
 
@@ -414,6 +414,9 @@ local function findHiveClaimTarget(hive)
             local score = 0
             local nameLower = string.lower(desc.Name)
 
+            if string.find(nameLower, "hivepad") or string.find(nameLower, "claim") then
+                score += 15
+            end
             if desc:IsA("Part") and desc.Shape == Enum.PartType.Cylinder then
                 score += 12
             end
@@ -423,34 +426,34 @@ local function findHiveClaimTarget(hive)
                     break
                 end
             end
-            if string.find(nameLower, "claim") or string.find(nameLower, "pad") or string.find(nameLower, "circle") then
+            if string.find(nameLower, "pad") or string.find(nameLower, "circle") then
                 score += 8
             end
             if desc.Size.X >= 3 and desc.Size.Z >= 3 and desc.Size.Y <= 4 then
-                score += 3
+                score += 4
             end
 
             if score > bestScore then
                 bestScore = score
-                bestPart = desc
+                bestPad = desc
             end
         end
     end
 
-    return (bestScore > 0 and bestPart or nil), bestPrompt
+    return (bestScore > 0 and bestPad or nil), bestPrompt
 end
 
-local function getHiveClaimCFrame(hive)
-    local padPart = select(1, findHiveClaimTarget(hive))
-    if padPart then
-        local topY = padPart.Position.Y + (padPart.Size.Y * 0.5) + 3.0
-        return CFrame.new(padPart.Position.X, topY, padPart.Position.Z)
+local function getAtlasHiveTargetCFrame(hive)
+    local pad = select(1, findAtlasHivePad(hive))
+    if pad then
+        local topY = pad.Position.Y + (pad.Size.Y * 0.5) + 3.0
+        return CFrame.new(pad.Position.X, topY, pad.Position.Z)
     end
     local pivot = hive:GetPivot()
     return pivot * CFrame.new(0, 3, 9)
 end
 
-local function activateClaimHive(hive, prompt)
+local function triggerAtlasClaim(hive, prompt)
     if prompt and prompt.Enabled then
         pcall(function()
             if type(fireproximityprompt) == "function" then
@@ -488,13 +491,21 @@ local function activateClaimHive(hive, prompt)
 
     pcall(function()
         if claimHiveEvent and claimHiveEvent:IsA("RemoteEvent") then
-            claimHiveEvent:FireServer(hiveNum or hive)
+            if hiveNum then
+                claimHiveEvent:FireServer(hiveNum)
+            else
+                claimHiveEvent:FireServer(hive)
+            end
         end
     end)
 
     pcall(function()
         if playerHiveCmd and playerHiveCmd:IsA("RemoteEvent") then
-            playerHiveCmd:FireServer("ClaimHive", hiveNum or hive)
+            if hiveNum then
+                playerHiveCmd:FireServer("ClaimHive", hiveNum)
+            else
+                playerHiveCmd:FireServer("ClaimHive", hive)
+            end
         end
     end)
 end
@@ -509,27 +520,32 @@ local function claimHive()
         return false
     end
 
+    local hives = honeycombs:GetChildren()
     local tried = 0
-    for _, hive in ipairs(honeycombs:GetChildren()) do
-        if not isActive() or tried >= 4 then break end
+
+    for _, hive in ipairs(hives) do
+        if not isActive() or tried >= 5 then break end
         if hasClaimedHive() then return true end
 
         if not isHiveOccupied(hive) then
             tried += 1
-            local _, prompt = findHiveClaimTarget(hive)
-            local targetCf = getHiveClaimCFrame(hive)
+            local _, prompt = findAtlasHivePad(hive)
+            local targetCf = getAtlasHiveTargetCFrame(hive)
             local _, hrp, hum = getChar()
 
             if hrp and hum then
                 tweenToCFrame(hrp, hum, targetCf, 95)
-                task.wait(0.75)
+                pcall(function()
+                    hum:MoveTo(targetCf.Position)
+                end)
+                task.wait(0.65)
             end
 
-            activateClaimHive(hive, prompt)
-            task.wait(0.85)
+            triggerAtlasClaim(hive, prompt)
+            task.wait(0.75)
 
             if hasClaimedHive() then
-                print("[BSS] Đã claim hive:", tostring(hive.Name))
+                print("[BSS] Đã claim hive kiểu Atlas:", tostring(hive.Name))
                 return true
             end
         end
@@ -1139,7 +1155,7 @@ task.spawn(function()
 end)
 
 -- =========================================================
--- FIX AUTO DIG: TỰ TRANG BỊ TOOL + BẮN CLICK / ACTIVATE / TOOLCOLLECT
+-- ATLAS AUTO DIG: TỰ TRANG BỊ + ACTIVATE + CLICKEVENT + TOOLCOLLECT
 -- =========================================================
 local function getOrEquipCollectorTool(char, hum)
     if not char or not hum then return nil end
@@ -1164,7 +1180,7 @@ local function getOrEquipCollectorTool(char, hum)
     return nil
 end
 
-local function performAutoDig()
+local function performAtlasDig()
     local char, _, hum = getChar()
     if not char or not hum then return end
 
@@ -1174,11 +1190,12 @@ local function performAutoDig()
             tool:Activate()
         end)
 
-        local clickEvent = tool:FindFirstChild("ClickEvent", true)
-        if clickEvent and clickEvent:IsA("RemoteEvent") then
-            pcall(function()
-                clickEvent:FireServer()
-            end)
+        for _, desc in ipairs(tool:GetDescendants()) do
+            if desc:IsA("RemoteEvent") and desc.Name == "ClickEvent" then
+                pcall(function()
+                    desc:FireServer()
+                end)
+            end
         end
     end
 
@@ -1192,10 +1209,10 @@ local function performAutoDig()
 end
 
 task.spawn(function()
-    while task.wait(0.15) do
+    while task.wait(0.18) do
         if not isActive() then break end
         if env.AutoDig and not env.__BSS_HOPPING and not env.__BSS_CONVERTING then
-            pcall(performAutoDig)
+            pcall(performAtlasDig)
         end
     end
 end)
