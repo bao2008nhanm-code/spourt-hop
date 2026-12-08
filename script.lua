@@ -371,6 +371,16 @@ local function isHiveClaimedBySomeoneElse(hive)
         end
     end
 
+    local cells = hive:FindFirstChild("Cells")
+    if cells then
+        for _, cell in ipairs(cells:GetChildren()) do
+            local beeType = cell:FindFirstChild("BeeType")
+            if beeType and tostring(beeType.Value) ~= "" and tostring(beeType.Value) ~= "None" then
+                return true
+            end
+        end
+    end
+
     local pivotPos = hive:GetPivot().Position
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
@@ -386,7 +396,6 @@ local function isHiveClaimedBySomeoneElse(hive)
     return false
 end
 
--- Tìm tâm vòng tròn claim của tổ (vị trí "Tap Claim Hive")
 local function getHiveClaimPad(hive)
     local bestPad = nil
     local bestScore = -1
@@ -433,7 +442,6 @@ local function getHiveTargetCFrame(hive)
 end
 
 local function triggerClaimHiveAction(hive)
-    -- 1. Thử kích hoạt prompt/nút "Claim Hive" nếu có trên GUI hoặc ProximityPrompt gần đó
     pcall(function()
         local pGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
         if pGui then
@@ -464,7 +472,6 @@ local function triggerClaimHiveAction(hive)
         end
     end)
 
-    -- 2. Bắn remote claim tổ của BSS
     local events = ReplicatedStorage:FindFirstChild("Events")
     if not events then return end
 
@@ -507,7 +514,7 @@ local function claimHive()
     local triedCount = 0
 
     for _, hive in ipairs(hives) do
-        if not isActive() or triedCount >= 4 then break end
+        if not isActive() or triedCount >= 5 then break end
         if hasClaimedHive() then return true end
 
         if not isHiveClaimedBySomeoneElse(hive) then
@@ -517,8 +524,7 @@ local function claimHive()
 
             if hrp and hum then
                 tweenToCFrame(hrp, hum, targetCf, 95)
-                -- Đứng yên trên vòng tròn claim để game bật prompt / nhận vị trí
-                task.wait(0.75)
+                task.wait(0.8)
             end
 
             triggerClaimHiveAction(hive)
@@ -868,13 +874,20 @@ end
 
 local function findActiveSprout()
     local sproutsFolder = workspace:FindFirstChild("Sprouts")
-    if not sproutsFolder then return nil end
-
-    for _, sprout in ipairs(sproutsFolder:GetChildren()) do
-        if isValidSproutInstance(sprout) then
-            return sprout
+    if sproutsFolder then
+        for _, sprout in ipairs(sproutsFolder:GetChildren()) do
+            if isValidSproutInstance(sprout) then
+                return sprout
+            end
         end
     end
+
+    for _, obj in ipairs(workspace:GetChildren()) do
+        if string.find(string.lower(obj.Name), "sprout") and isValidSproutInstance(obj) then
+            return obj
+        end
+    end
+
     return nil
 end
 
@@ -1107,6 +1120,12 @@ workspace.ChildAdded:Connect(function(child)
     if not isActive() then return end
     if child.Name == "Sprouts" then
         bindSproutListener()
+    elseif string.find(string.lower(child.Name), "sprout") and isValidSproutInstance(child) then
+        task.delay(0.1, function()
+            if isActive() and isValidSproutInstance(child) then
+                onSproutDetected(child)
+            end
+        end)
     end
 end)
 
@@ -1173,7 +1192,7 @@ task.spawn(function()
     end
 end)
 
--- Luồng chính: Phối hợp 2 acc -> Claim hive gọn -> Tween tới sprout -> Chạy bộ farm & loot token chống đứng game
+-- Luồng chính: Nhận diện server có Sprout -> Claim hive trống -> Tween tới Sprout -> Chạy bộ farm & loot token
 task.spawn(function()
     if not game:IsLoaded() then
         pcall(function() game.Loaded:Wait() end)
@@ -1193,7 +1212,7 @@ task.spawn(function()
         if env.AutoSproutHop and not env.__BSS_CONVERTING then
             local sprout = findActiveSprout()
             if not sprout then
-                local waitDeadline = os.clock() + 2.0
+                local waitDeadline = os.clock() + 2.5
                 while os.clock() < waitDeadline do
                     if not isActive() or not env.AutoSproutHop then break end
 
@@ -1229,7 +1248,7 @@ task.spawn(function()
                 continue
             end
 
-            -- Thử claim hive trên vòng tròn trống trước khi qua sprout
+            -- Thấy server có sprout thì ưu tiên claim hive trống trước
             ensureClaimedHiveBeforeMove()
 
             env.__BSS_SPROUT_MODE = true
