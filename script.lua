@@ -12,7 +12,9 @@ local JobId = game.JobId
 
 local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
 local SIGNAL_FILE = "bss_sprout_signal.json"
+local VISITED_FILE = "bss_visited_servers.json"
 local SIGNAL_MAX_AGE = 45
+local VISITED_TTL = 600
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
 
@@ -46,9 +48,70 @@ env.__BSS_SPROUT_SPOTTED = false
 env.__BSS_CLAIM_TRIED_IN_SERVER = false
 env.__BSS_NO_HONEYCOMB_WARNED = false
 env.__BSS_CLAIMED_HIVE_CF = env.__BSS_CLAIMED_HIVE_CF or nil
-env.__BSS_FAILED_SERVERS = env.__BSS_FAILED_SERVERS or {}
-env.__BSS_FAILED_SERVERS[JobId] = true
+env.__BSS_VISITED_SERVERS = env.__BSS_VISITED_SERVERS or {}
 env.__BSS_USED_SIGNALS = env.__BSS_USED_SIGNALS or {}
+
+local function canFileSync()
+    return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+
+local function loadVisitedFromDisk()
+    if not canFileSync() then return end
+    local okExists, exists = pcall(isfile, VISITED_FILE)
+    if not okExists or not exists then return end
+
+    local okRead, raw = pcall(readfile, VISITED_FILE)
+    if not okRead or type(raw) ~= "string" or raw == "" then return end
+
+    local okDecode, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDecode and type(decoded) == "table" then
+        local now = os.time()
+        for jid, ts in pairs(decoded) do
+            if type(jid) == "string" and tonumber(ts) and (now - tonumber(ts)) <= VISITED_TTL then
+                env.__BSS_VISITED_SERVERS[jid] = math.max(tonumber(env.__BSS_VISITED_SERVERS[jid]) or 0, tonumber(ts))
+            end
+        end
+    end
+end
+
+local function saveVisitedToDisk()
+    if not canFileSync() then return end
+    local now = os.time()
+    local trimmed = {}
+    for jid, ts in pairs(env.__BSS_VISITED_SERVERS) do
+        if type(jid) == "string" and tonumber(ts) and (now - tonumber(ts)) <= VISITED_TTL then
+            trimmed[jid] = tonumber(ts)
+        end
+    end
+    pcall(function()
+        writefile(VISITED_FILE, HttpService:JSONEncode(trimmed))
+    end)
+end
+
+local function markServerVisited(jid)
+    if type(jid) ~= "string" or jid == "" then return end
+    env.__BSS_VISITED_SERVERS[jid] = os.time()
+    saveVisitedToDisk()
+end
+
+local function isServerVisited(jid)
+    if type(jid) ~= "string" or jid == "" then return false end
+    if jid == JobId then return true end
+    local ts = tonumber(env.__BSS_VISITED_SERVERS[jid])
+    if not ts then return false end
+    if (os.time() - ts) > VISITED_TTL then
+        env.__BSS_VISITED_SERVERS[jid] = nil
+        return false
+    end
+    return true
+end
+
+loadVisitedFromDisk()
+if JobId and JobId ~= "" then
+    markServerVisited(JobId)
+end
 
 local TargetTokens = {
     ["1629547638"] = "Token Link",
@@ -67,10 +130,6 @@ local TargetTokens = {
     ["3835877932"] = "Tropical Drink",
     ["1952682401"] = "Ticket"
 }
-
-local function canFileSync()
-    return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
-end
 
 local function publishSproutSignal(sproutPos)
     if not canFileSync() then return end
@@ -106,7 +165,7 @@ local function readLatestSproutSignal()
     if not targetPlaceId or targetJobId == "" then return nil end
     if (os.time() - ts) > SIGNAL_MAX_AGE then return nil end
     if targetJobId == JobId then return nil end
-    if env.__BSS_FAILED_SERVERS[targetJobId] then return nil end
+    if isServerVisited(targetJobId) then return nil end
 
     local sigKey = targetJobId .. "_" .. tostring(ts)
     if env.__BSS_USED_SIGNALS[sigKey] then return nil end
@@ -813,7 +872,6 @@ local function claimFirstAvailableHive()
                     end
                 end
 
-                -- Nếu đã đứng đúng bệ tổ trống và kích hoạt đủ tín hiệu nhưng game không ghi SpawnPos/Owner chuẩn, lưu bệ này làm điểm nhận dự phòng cho server hiện tại
                 local afterHrp = select(2, getChar())
                 if afterHrp and (afterHrp.Position - standCf.Position).Magnitude <= 8.0 and not isHiveOccupied(hive) then
                     env.__BSS_CLAIMED_HIVE_CF = standCf
@@ -869,6 +927,7 @@ local function getQueueTeleportFn()
 end
 
 local function queueNextServerRun()
+    saveVisitedToDisk()
     local queueFn = getQueueTeleportFn()
     if not queueFn then
         return false
@@ -1203,17 +1262,28 @@ local function findNearestSproutToken(sproutCenterPos, maxRadius, skipSet)
 end
 
 local teleportFailedFlag = false
+local lastAttemptedJobId = nil
 
 TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, message)
     if player == LocalPlayer then
         teleportFailedFlag = true
         env.__BSS_HOPPING = false
+        if lastAttemptedJobId then
+            markServerVisited(lastAttemptedJobId)
+        end
         warn("[BSS] Teleport thất bại:", tostring(teleportResult), tostring(message))
     end
 end)
 
+local function shuffleList(list)
+    for i = #list, 2, -1 do
+        local j = math.random(1, i)
+        list[i], list[j] = list[j], list[i]
+    end
+end
+
 local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
-    if not targetPlaceId or not targetJobId or targetJobId == "" or targetJobId == JobId then
+    if not targetPlaceId or not targetJobId or targetJobId == "" or isServerVisited(targetJobId) then
         return false
     end
     if env.__BSS_HOPPING then return false end
@@ -1224,8 +1294,11 @@ local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
         env.__BSS_USED_SIGNALS[sigKey] = true
     end
 
+    markServerVisited(targetJobId)
+    lastAttemptedJobId = targetJobId
     queueNextServerRun()
     teleportFailedFlag = false
+    print("[BSS] Hop tới server:", string.sub(tostring(targetJobId), 1, 8))
 
     pcall(function()
         TeleportService:TeleportToPlaceInstance(targetPlaceId, targetJobId, LocalPlayer)
@@ -1234,7 +1307,6 @@ local function joinSpecificServer(targetPlaceId, targetJobId, sigKey)
     local waited = 0
     while waited < 2.2 do
         if teleportFailedFlag then
-            env.__BSS_FAILED_SERVERS[targetJobId] = true
             env.__BSS_HOPPING = false
             return false
         end
@@ -1273,9 +1345,8 @@ local function fetchCandidateServers()
             local playing = tonumber(srv.playing)
             local maxPlayers = tonumber(srv.maxPlayers)
             if srv.id
-                and srv.id ~= JobId
                 and not seenIds[srv.id]
-                and not env.__BSS_FAILED_SERVERS[srv.id]
+                and not isServerVisited(srv.id)
                 and playing
                 and maxPlayers
                 and playing < (maxPlayers - 1)
@@ -1296,16 +1367,15 @@ local function fetchCandidateServers()
         end
     end
 
+    shuffleList(activeMidServers)
+    shuffleList(otherServers)
+
     local servers = {}
     for _, srv in ipairs(activeMidServers) do
         table.insert(servers, srv)
     end
     for _, srv in ipairs(otherServers) do
         table.insert(servers, srv)
-    end
-
-    if #servers == 0 then
-        env.__BSS_FAILED_SERVERS = { [JobId] = true }
     end
 
     return servers
@@ -1342,7 +1412,11 @@ local function serverHop(forceSearch)
             return
         end
 
+        markServerVisited(srv.id)
+        lastAttemptedJobId = srv.id
         teleportFailedFlag = false
+        print("[BSS] Hop tới server:", string.sub(tostring(srv.id), 1, 8))
+
         pcall(function()
             TeleportService:TeleportToPlaceInstance(PlaceId, srv.id, LocalPlayer)
         end)
@@ -1350,7 +1424,6 @@ local function serverHop(forceSearch)
         local waited = 0
         while waited < 1.6 do
             if teleportFailedFlag then
-                env.__BSS_FAILED_SERVERS[srv.id] = true
                 break
             end
             if env.AutoJoinFound and not env.__BSS_SPROUT_SPOTTED then
@@ -1375,6 +1448,13 @@ local function serverHop(forceSearch)
             return
         end
     end
+
+    -- Nếu mọi server ứng viên trong danh sách đã đều nằm trong lịch sử đã thăm, xóa lịch sử cũ để tiếp tục xoay vòng mới
+    env.__BSS_VISITED_SERVERS = {}
+    if JobId and JobId ~= "" then
+        env.__BSS_VISITED_SERVERS[JobId] = os.time()
+    end
+    saveVisitedToDisk()
 
     pcall(function()
         TeleportService:Teleport(PlaceId, LocalPlayer)
