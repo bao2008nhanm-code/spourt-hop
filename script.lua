@@ -108,6 +108,20 @@ local function isHiveOccupied(hive)
         end
     end
 
+    local pivotPos = hive:GetPivot().Position
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local pSpawn = plr:FindFirstChild("SpawnPos")
+            if pSpawn then
+                local v = pSpawn.Value
+                local pos = (typeof(v) == "CFrame" and v.Position) or (typeof(v) == "Vector3" and v) or nil
+                if pos and (pos - pivotPos).Magnitude <= 14 then
+                    return true
+                end
+            end
+        end
+    end
+
     return false
 end
 
@@ -127,33 +141,40 @@ local function getSortedHoneycombs()
     return list
 end
 
-local function scorePadPart(part, pivotPos)
+local function scoreClaimCircle(part, pivotPos)
     local score = 0
     local n = string.lower(part.Name)
+    local isCylinder = part:IsA("Part") and part.Shape == Enum.PartType.Cylinder
     local hasTouch = part:FindFirstChildOfClass("TouchTransmitter") ~= nil
     local hasPrompt = part:FindFirstChildOfClass("ProximityPrompt") ~= nil
     local hasClick = part:FindFirstChildOfClass("ClickDetector") ~= nil
-    local isCylinder = part:IsA("Part") and part.Shape == Enum.PartType.Cylinder
 
-    if hasTouch then score += 120 end
-    if hasPrompt or hasClick then score += 100 end
-    if isCylinder then score += 70 end
-    if string.find(n, "claim", 1, true) then score += 60 end
-    if string.find(n, "pad", 1, true) or string.find(n, "circle", 1, true) or string.find(n, "plate", 1, true) then
-        score += 45
+    if isCylinder then score += 120 end
+    if hasTouch then score += 95 end
+    if hasPrompt or hasClick then score += 90 end
+    if string.find(n, "claim", 1, true) or string.find(n, "circle", 1, true) or string.find(n, "pad", 1, true) then
+        score += 65
     end
-    if string.find(n, "hive", 1, true) then score += 20 end
+    if string.find(n, "plate", 1, true) or string.find(n, "hive", 1, true) then
+        score += 25
+    end
 
-    if math.max(part.Size.X, part.Size.Z) > 35 then
-        score -= 80
+    local maxXZ = math.max(part.Size.X, part.Size.Z)
+    if maxXZ > 28 then
+        score -= 100
+    elseif maxXZ >= 4 and maxXZ <= 18 then
+        score += 25
     end
 
     local dist = (part.Position - pivotPos).Magnitude
-    score -= math.clamp(dist * 0.5, 0, 25)
+    if dist > 35 then
+        score -= 40
+    end
+
     return score
 end
 
-local function collectHiveClaimTargets(hive)
+local function collectClaimCircles(hive)
     local scored = {}
     local prompts = {}
     local clickDetectors = {}
@@ -163,15 +184,15 @@ local function collectHiveClaimTargets(hive)
         if desc:IsA("ProximityPrompt") then
             table.insert(prompts, desc)
             if desc.Parent and desc.Parent:IsA("BasePart") then
-                table.insert(scored, { part = desc.Parent, score = scorePadPart(desc.Parent, pivotPos) + 50 })
+                table.insert(scored, { part = desc.Parent, score = scoreClaimCircle(desc.Parent, pivotPos) + 45 })
             end
         elseif desc:IsA("ClickDetector") then
             table.insert(clickDetectors, desc)
             if desc.Parent and desc.Parent:IsA("BasePart") then
-                table.insert(scored, { part = desc.Parent, score = scorePadPart(desc.Parent, pivotPos) + 50 })
+                table.insert(scored, { part = desc.Parent, score = scoreClaimCircle(desc.Parent, pivotPos) + 45 })
             end
         elseif desc:IsA("BasePart") then
-            local sc = scorePadPart(desc, pivotPos)
+            local sc = scoreClaimCircle(desc, pivotPos)
             if sc > 0 then
                 table.insert(scored, { part = desc, score = sc })
             end
@@ -194,23 +215,24 @@ local function collectHiveClaimTargets(hive)
     return parts, prompts, clickDetectors
 end
 
-local function moveToPad(hrp, hum, pad)
-    if not hrp or not pad then return end
-    local yTop = pad.Position.Y + (pad.Size.Y * 0.5) + 3.0
-    local targetCf = CFrame.new(pad.Position.X, yTop, pad.Position.Z)
+local function moveToCircle(hrp, hum, circlePart)
+    if not hrp or not circlePart then return end
+
+    local topY = circlePart.Position.Y + (circlePart.Size.Y * 0.5) + 3.0
+    local targetCf = CFrame.new(circlePart.Position.X, topY, circlePart.Position.Z)
     local dist = (hrp.Position - targetCf.Position).Magnitude
 
     if hum then
         pcall(function() hum:MoveTo(hrp.Position) end)
     end
 
-    if dist <= 3.0 then
+    if dist <= 2.5 then
         hrp.CFrame = targetCf
         hrp.AssemblyLinearVelocity = Vector3.zero
         return
     end
 
-    local duration = math.clamp(dist / 50, 0.25, 3.5)
+    local duration = math.clamp(dist / 52, 0.25, 3.2)
     if hum then
         pcall(function() hum:ChangeState(Enum.HumanoidStateType.Physics) end)
     end
@@ -235,7 +257,7 @@ local function moveToPad(hrp, hum, pad)
     end
 end
 
-local function triggerClaimActions(hive, parts, prompts, clickDetectors)
+local function triggerClaimCircle(hive, parts, prompts, clickDetectors)
     local char, hrp = getChar()
     local limbs = { hrp }
     if char then
@@ -322,15 +344,16 @@ local function claimHiveOnly()
 
     for _, hive in ipairs(getSortedHoneycombs()) do
         if not isHiveOccupied(hive) then
-            local parts, prompts, clickDetectors = collectHiveClaimTargets(hive)
-            local pad = parts[1]
-            if pad then
+            local parts, prompts, clickDetectors = collectClaimCircles(hive)
+            local circle = parts[1]
+            if circle then
                 local _, hrp, hum = getChar()
-                moveToPad(hrp, hum, pad)
-                triggerClaimActions(hive, parts, prompts, clickDetectors)
-                task.wait(0.45)
+                moveToCircle(hrp, hum, circle)
+                task.wait(0.2)
+                triggerClaimCircle(hive, parts, prompts, clickDetectors)
+                task.wait(0.65)
 
-                if hasClaimedHive() then
+                if hasClaimedHive() or isHiveOwnedByMe(hive) then
                     print("[ClaimHive] Đã nhận tổ thành công:", tostring(hive.Name))
                     return true
                 end
@@ -338,7 +361,7 @@ local function claimHiveOnly()
         end
     end
 
-    warn("[ClaimHive] Đã quét các tổ trống nhưng chưa xác nhận nhận được tổ.")
+    warn("[ClaimHive] Đã thử các vòng claim của tổ trống nhưng chưa xác nhận nhận tổ.")
     return false
 end
 
