@@ -437,7 +437,7 @@ local function runToPos(hrp, hum, targetPos, timeoutSec, cancelCheck)
 end
 
 -- =========================================================
--- AUTO SPRINKLER (ĐẶT VÒI NƯỚC NGAY KHI TỚI SPROUT)
+-- AUTO SPRINKLER (ĐẶT VÒI NƯỚC TRÊN MẶT ĐẤT TẠI SPROUT)
 -- =========================================================
 local function isSprinklerTool(item)
     if not item or not item:IsA("Tool") then return false end
