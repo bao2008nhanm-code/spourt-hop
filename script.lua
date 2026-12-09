@@ -1,106 +1,55 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TweenService = game:GetService("TweenService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
 
-local function getCharacterParts()
-	local character = LocalPlayer.Character
-	if not character or not character.Parent then
+local function getChar()
+	local char = LocalPlayer.Character
+	if not char or not char.Parent then
 		return nil, nil, nil
 	end
-
-	local hrp = character:FindFirstChild("HumanoidRootPart")
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	if not hrp or not humanoid or humanoid.Health <= 0 then
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then
 		return nil, nil, nil
 	end
-
-	return character, hrp, humanoid
+	return char, hrp, hum
 end
 
-local function matchesLocalPlayer(value)
-	if value == nil then
-		return false
-	end
-	if value == LocalPlayer then
-		return true
-	end
-
-	local text = tostring(value)
-	if text == "" or text == "None" or text == "nil" or text == "0" or text == "Empty" then
-		return false
-	end
-
-	return text == LocalPlayer.Name
-		or text == tostring(LocalPlayer.UserId)
-		or string.find(string.lower(text), string.lower(LocalPlayer.Name), 1, true) ~= nil
-end
-
-local function hasValidSpawnValue()
-	for _, child in ipairs(LocalPlayer:GetChildren()) do
-		if child:IsA("ValueBase") then
-			local lowerName = string.lower(child.Name)
-			if string.find(lowerName, "spawn", 1, true) or string.find(lowerName, "hive", 1, true) then
-				local val = child.Value
-				if typeof(val) == "CFrame" and val.Position.Magnitude > 5 then
-					return true
-				elseif typeof(val) == "Vector3" and val.Magnitude > 5 then
-					return true
-				elseif typeof(val) == "Instance" then
-					return true
-				end
-			end
+local function hasClaimedHive()
+	local spawnVal = LocalPlayer:FindFirstChild("SpawnPos")
+	if spawnVal and spawnVal:IsA("ValueBase") then
+		local v = spawnVal.Value
+		if typeof(v) == "CFrame" and v.Position.Magnitude > 5 then
+			return true
+		end
+		if typeof(v) == "Vector3" and v.Magnitude > 5 then
+			return true
 		end
 	end
 
 	local attrSpawn = LocalPlayer:GetAttribute("SpawnPos") or LocalPlayer:GetAttribute("HivePos")
 	if typeof(attrSpawn) == "CFrame" and attrSpawn.Position.Magnitude > 5 then
 		return true
-	elseif typeof(attrSpawn) == "Vector3" and attrSpawn.Magnitude > 5 then
-		return true
 	end
-
-	return false
-end
-
-local function isHiveOwnedByLocalPlayer(hive)
-	if not hive then
-		return false
-	end
-
-	for _, desc in ipairs(hive:GetDescendants()) do
-		if desc:IsA("ValueBase") then
-			local lowerName = string.lower(desc.Name)
-			if string.find(lowerName, "owner", 1, true)
-				or string.find(lowerName, "player", 1, true)
-				or string.find(lowerName, "claim", 1, true)
-			then
-				if matchesLocalPlayer(desc.Value) then
-					return true
-				end
-			end
-		end
-	end
-
-	local attrOwner = hive:GetAttribute("Owner") or hive:GetAttribute("HiveOwner") or hive:GetAttribute("ClaimedBy")
-	if matchesLocalPlayer(attrOwner) then
-		return true
-	end
-
-	return false
-end
-
-local function hasClaimedHive()
-	if hasValidSpawnValue() then
+	if typeof(attrSpawn) == "Vector3" and attrSpawn.Magnitude > 5 then
 		return true
 	end
 
 	local honeycombs = workspace:FindFirstChild("Honeycombs")
 	if honeycombs then
 		for _, hive in ipairs(honeycombs:GetChildren()) do
-			if isHiveOwnedByLocalPlayer(hive) then
-				return true
+			for _, desc in ipairs(hive:GetDescendants()) do
+				if desc:IsA("ValueBase") then
+					local n = string.lower(desc.Name)
+					if string.find(n, "owner", 1, true) or string.find(n, "claim", 1, true) then
+						local valStr = tostring(desc.Value)
+						if desc.Value == LocalPlayer or valStr == LocalPlayer.Name or valStr == tostring(LocalPlayer.UserId) then
+							return true
+						end
+					end
+				end
 			end
 		end
 	end
@@ -108,303 +57,228 @@ local function hasClaimedHive()
 	return false
 end
 
-local function isHiveOccupied(hive)
-	if isHiveOwnedByLocalPlayer(hive) then
-		return false
+local function getHoneycombs()
+	local hc = workspace:FindFirstChild("Honeycombs")
+	if hc then
+		local list = hc:GetChildren()
+		table.sort(list, function(a, b)
+			local na = tonumber(string.match(tostring(a.Name), "%d+")) or 9999
+			local nb = tonumber(string.match(tostring(b.Name), "%d+")) or 9999
+			if na ~= nb then
+				return na < nb
+			end
+			return tostring(a.Name) < tostring(b.Name)
+		end)
+		return list
 	end
+	return {}
+end
 
+local function isHiveTaken(hive)
 	for _, desc in ipairs(hive:GetDescendants()) do
 		if desc:IsA("ValueBase") then
-			local lowerName = string.lower(desc.Name)
-			if string.find(lowerName, "owner", 1, true) or string.find(lowerName, "claim", 1, true) then
-				local val = desc.Value
-				if val ~= nil and not matchesLocalPlayer(val) then
-					local text = tostring(val)
-					if text ~= "" and text ~= "None" and text ~= "nil" and text ~= "0" and text ~= "Empty" then
+			local n = string.lower(desc.Name)
+			if string.find(n, "owner", 1, true) or string.find(n, "claim", 1, true) then
+				local v = desc.Value
+				local s = tostring(v)
+				if v ~= nil and s ~= "" and s ~= "None" and s ~= "nil" and s ~= "0" and s ~= "Empty" then
+					if v ~= LocalPlayer and s ~= LocalPlayer.Name and s ~= tostring(LocalPlayer.UserId) then
 						return true
 					end
 				end
 			end
 		end
 	end
-
-	local pivotPos = hive:GetPivot().Position
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player ~= LocalPlayer then
-			local spawnVal = player:FindFirstChild("SpawnPos")
-			if spawnVal and spawnVal:IsA("ValueBase") then
-				local val = spawnVal.Value
-				local pos = (typeof(val) == "CFrame" and val.Position) or (typeof(val) == "Vector3" and val) or nil
-				if pos and (pos - pivotPos).Magnitude <= 14 then
-					return true
-				end
-			end
-		end
-	end
-
 	return false
 end
 
-local function getSortedHoneycombs()
-	local honeycombs = workspace:FindFirstChild("Honeycombs")
-	if not honeycombs then
-		return {}
+local function findClaimPad(hive)
+	local bestPart = nil
+	local bestScore = -1e9
+	local pivot = hive:GetPivot().Position
+
+	for _, d in ipairs(hive:GetDescendants()) do
+		if d:IsA("BasePart") then
+			local score = 0
+			local n = string.lower(d.Name)
+			local maxXZ = math.max(d.Size.X, d.Size.Z)
+
+			if d:IsA("Part") and d.Shape == Enum.PartType.Cylinder then
+				score += 130
+			end
+			if d:FindFirstChildOfClass("ProximityPrompt") then
+				score += 120
+			end
+			if d:FindFirstChildOfClass("TouchTransmitter") then
+				score += 100
+			end
+			if d:FindFirstChildOfClass("ClickDetector") then
+				score += 85
+			end
+			if string.find(n, "claim", 1, true) or string.find(n, "circle", 1, true) or string.find(n, "pad", 1, true) then
+				score += 75
+			end
+			if maxXZ > 30 then
+				score -= 130
+			elseif maxXZ >= 2 and maxXZ <= 18 then
+				score += 25
+			end
+			if (d.Position - pivot).Magnitude > 40 then
+				score -= 50
+			end
+
+			if score > bestScore then
+				bestScore = score
+				bestPart = d
+			end
+		end
 	end
 
-	local list = honeycombs:GetChildren()
-	table.sort(list, function(a, b)
-		local numA = tonumber(string.match(tostring(a.Name), "%d+")) or 9999
-		local numB = tonumber(string.match(tostring(b.Name), "%d+")) or 9999
-		if numA ~= numB then
-			return numA < numB
-		end
-		return tostring(a.Name) < tostring(b.Name)
+	return bestPart
+end
+
+local function pressKeyE()
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+		task.wait(0.08)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
 	end)
-
-	return list
 end
 
-local function scoreClaimCircle(part, pivotPos)
-	local score = 0
-	local lowerName = string.lower(part.Name)
-	local isCylinder = part:IsA("Part") and part.Shape == Enum.PartType.Cylinder
-	local hasTouch = part:FindFirstChildOfClass("TouchTransmitter") ~= nil
-	local hasPrompt = part:FindFirstChildOfClass("ProximityPrompt") ~= nil
-	local hasClick = part:FindFirstChildOfClass("ClickDetector") ~= nil
-
-	if isCylinder then
-		score += 120
-	end
-	if hasTouch then
-		score += 95
-	end
-	if hasPrompt or hasClick then
-		score += 90
-	end
-	if string.find(lowerName, "claim", 1, true)
-		or string.find(lowerName, "circle", 1, true)
-		or string.find(lowerName, "pad", 1, true)
-	then
-		score += 65
-	end
-	if string.find(lowerName, "plate", 1, true) or string.find(lowerName, "hive", 1, true) then
-		score += 25
+local function walkAndClaimOnPad(hive, pad)
+	local char, hrp, hum = getChar()
+	if not char or not hrp or not hum or not pad then
+		return false
 	end
 
-	local maxXZ = math.max(part.Size.X, part.Size.Z)
-	if maxXZ > 28 then
-		score -= 100
-	elseif maxXZ >= 3 and maxXZ <= 18 then
-		score += 25
-	end
+	local padTopPos = Vector3.new(pad.Position.X, pad.Position.Y + (pad.Size.Y * 0.5) + 3.0, pad.Position.Z)
 
-	if (part.Position - pivotPos).Magnitude > 35 then
-		score -= 40
-	end
-
-	return score
-end
-
-local function collectClaimTargets(hive)
-	local scored = {}
-	local prompts = {}
-	local clickDetectors = {}
-	local pivotPos = hive:GetPivot().Position
-
-	for _, desc in ipairs(hive:GetDescendants()) do
-		if desc:IsA("ProximityPrompt") then
-			table.insert(prompts, desc)
-			if desc.Parent and desc.Parent:IsA("BasePart") then
-				table.insert(scored, { part = desc.Parent, score = scoreClaimCircle(desc.Parent, pivotPos) + 45 })
-			end
-		elseif desc:IsA("ClickDetector") then
-			table.insert(clickDetectors, desc)
-			if desc.Parent and desc.Parent:IsA("BasePart") then
-				table.insert(scored, { part = desc.Parent, score = scoreClaimCircle(desc.Parent, pivotPos) + 45 })
-			end
-		elseif desc:IsA("BasePart") then
-			local score = scoreClaimCircle(desc, pivotPos)
-			if score > 0 then
-				table.insert(scored, { part = desc, score = score })
-			end
+	-- Di chuyển tới gần tâm vòng claim bằng Humanoid:MoveTo trước
+	hum.WalkSpeed = math.max(hum.WalkSpeed, 45)
+	local walkStart = os.clock()
+	while (os.clock() - walkStart) < 4.0 do
+		if hasClaimedHive() then
+			return true
 		end
-	end
-
-	table.sort(scored, function(a, b)
-		return a.score > b.score
-	end)
-
-	local parts = {}
-	local seen = {}
-	for _, entry in ipairs(scored) do
-		if not seen[entry.part] then
-			seen[entry.part] = true
-			table.insert(parts, entry.part)
+		local _, curHrp, curHum = getChar()
+		if not curHrp or not curHum then
+			return false
 		end
-	end
-
-	return parts, prompts, clickDetectors
-end
-
-local function moveToCircle(hrp, humanoid, circlePart)
-	if not hrp or not circlePart then
-		return
-	end
-
-	local topY = circlePart.Position.Y + (circlePart.Size.Y * 0.5) + 3.0
-	local targetCFrame = CFrame.new(circlePart.Position.X, topY, circlePart.Position.Z)
-	local distance = (hrp.Position - targetCFrame.Position).Magnitude
-
-	if humanoid then
-		pcall(function()
-			humanoid:MoveTo(hrp.Position)
-		end)
-	end
-
-	if distance <= 2.5 then
-		hrp.CFrame = targetCFrame
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		return
-	end
-
-	local duration = math.clamp(distance / 52, 0.25, 3.2)
-	if humanoid then
-		pcall(function()
-			humanoid:ChangeState(Enum.HumanoidStateType.Physics)
-		end)
-	end
-
-	hrp.Anchored = false
-	hrp.AssemblyLinearVelocity = Vector3.zero
-
-	local tween = TweenService:Create(
-		hrp,
-		TweenInfo.new(duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
-		{ CFrame = targetCFrame }
-	)
-	tween:Play()
-	tween.Completed:Wait()
-
-	hrp.CFrame = targetCFrame
-	hrp.AssemblyLinearVelocity = Vector3.zero
-
-	if humanoid then
-		pcall(function()
-			humanoid:ChangeState(Enum.HumanoidStateType.Running)
-			humanoid:MoveTo(targetCFrame.Position)
-		end)
-	end
-end
-
-local function triggerClaimActions(hive, parts, prompts, clickDetectors)
-	local character, hrp = getCharacterParts()
-	local limbs = { hrp }
-	if character then
-		for _, limbName in ipairs({ "Right Leg", "Left Leg", "Head", "Torso", "UpperTorso" }) do
-			local limb = character:FindFirstChild(limbName)
-			if limb and limb:IsA("BasePart") then
-				table.insert(limbs, limb)
-			end
+		local dist = (curHrp.Position - padTopPos).Magnitude
+		if dist <= 3.5 then
+			break
 		end
+		pcall(function()
+			curHum:MoveTo(padTopPos)
+		end)
+		if dist > 45 and (os.clock() - walkStart) > 1.2 then
+			curHrp.CFrame = CFrame.new(padTopPos + Vector3.new(0, 1, 0))
+		end
+		task.wait(0.12)
 	end
 
-	if type(firetouchinterest) == "function" then
-		for _, part in ipairs(parts) do
-			if part and part.Parent then
-				for _, limb in ipairs(limbs) do
-					if limb and limb.Parent then
-						pcall(function()
-							firetouchinterest(limb, part, 0)
-							task.wait(0.025)
-							firetouchinterest(limb, part, 1)
-						end)
+	-- Giữ vị trí trên vòng và kích hoạt các cơ chế nhận tổ
+	for _ = 1, 5 do
+		if hasClaimedHive() then
+			return true
+		end
+		local curChar, curHrp, curHum = getChar()
+		if not curChar or not curHrp or not curHum then
+			break
+		end
+
+		curHrp.CFrame = CFrame.new(padTopPos)
+		curHrp.AssemblyLinearVelocity = Vector3.zero
+		pcall(function()
+			curHum:MoveTo(padTopPos)
+		end)
+
+		for _, desc in ipairs(hive:GetDescendants()) do
+			if desc:IsA("ProximityPrompt") then
+				pcall(function()
+					desc.Enabled = true
+					desc.MaxActivationDistance = math.max(desc.MaxActivationDistance, 25)
+					if type(fireproximityprompt) == "function" then
+						fireproximityprompt(desc)
 					end
+				end)
+			elseif desc:IsA("ClickDetector") and type(fireclickdetector) == "function" then
+				pcall(function()
+					fireclickdetector(desc)
+				end)
+			end
+		end
+
+		pressKeyE()
+
+		if type(firetouchinterest) == "function" then
+			for _, limbName in ipairs({ "HumanoidRootPart", "Right Leg", "Left Leg", "Torso", "UpperTorso" }) do
+				local limb = curChar:FindFirstChild(limbName)
+				if limb and limb:IsA("BasePart") then
+					pcall(function()
+						firetouchinterest(limb, pad, 0)
+						task.wait(0.02)
+						firetouchinterest(limb, pad, 1)
+					end)
 				end
 			end
 		end
-	end
 
-	for _, prompt in ipairs(prompts) do
-		if prompt and prompt.Parent and type(fireproximityprompt) == "function" then
-			pcall(function()
-				prompt.Enabled = true
-				prompt.MaxActivationDistance = math.max(prompt.MaxActivationDistance, 25)
-				fireproximityprompt(prompt)
-			end)
-		end
-	end
+		local events = ReplicatedStorage:FindFirstChild("Events")
+		if events then
+			local num = tonumber(string.match(tostring(hive.Name), "%d+"))
+			local claimRem = events:FindFirstChild("ClaimHive")
+			if claimRem and claimRem:IsA("RemoteEvent") then
+				pcall(function() claimRem:FireServer(num or hive) end)
+				pcall(function() claimRem:FireServer(hive.Name) end)
+				pcall(function() claimRem:FireServer() end)
+			elseif claimRem and claimRem:IsA("RemoteFunction") then
+				pcall(function() claimRem:InvokeServer(num or hive) end)
+			end
 
-	for _, cd in ipairs(clickDetectors) do
-		if cd and cd.Parent and type(fireclickdetector) == "function" then
-			pcall(function()
-				fireclickdetector(cd)
-			end)
-		end
-	end
-
-	local hiveNumber = tonumber(string.match(tostring(hive.Name), "%d+"))
-	local events = ReplicatedStorage:FindFirstChild("Events")
-	if events then
-		local claimRemote = events:FindFirstChild("ClaimHive")
-		if claimRemote and claimRemote:IsA("RemoteEvent") then
-			pcall(function() claimRemote:FireServer(hiveNumber or hive) end)
-			pcall(function() claimRemote:FireServer(hive.Name) end)
-		elseif claimRemote and claimRemote:IsA("RemoteFunction") then
-			pcall(function() claimRemote:InvokeServer(hiveNumber or hive) end)
+			local hiveCmd = events:FindFirstChild("PlayerHiveCommand")
+			if hiveCmd and hiveCmd:IsA("RemoteEvent") then
+				pcall(function() hiveCmd:FireServer("ClaimHive", num or hive) end)
+				pcall(function() hiveCmd:FireServer("ClaimHive", hive) end)
+			end
 		end
 
-		local hiveCommand = events:FindFirstChild("PlayerHiveCommand")
-		if hiveCommand and hiveCommand:IsA("RemoteEvent") then
-			pcall(function() hiveCommand:FireServer("ClaimHive", hiveNumber or hive) end)
-			pcall(function() hiveCommand:FireServer("ClaimHive", hive) end)
-		end
+		task.wait(0.3)
 	end
+
+	return hasClaimedHive()
 end
 
-local function claimHiveOnly()
+task.spawn(function()
 	if not game:IsLoaded() then
 		pcall(function()
 			game.Loaded:Wait()
 		end)
 	end
 
-	local deadline = os.clock() + 5.0
-	while os.clock() < deadline and not select(2, getCharacterParts()) do
+	local t0 = os.clock()
+	while (os.clock() - t0) < 6.0 and not select(2, getChar()) do
 		task.wait(0.15)
 	end
 
 	if hasClaimedHive() then
-		print("[ClaimHive] A hive is already claimed.")
-		return true
+		print("[ClaimHive] Đã có tổ sẵn.")
+		return
 	end
 
-	local honeycombs = workspace:FindFirstChild("Honeycombs")
-	if not honeycombs then
-		warn("[ClaimHive] workspace.Honeycombs was not found.")
-		return false
-	end
+	local hives = getHoneycombs()
+	print("[ClaimHive] Số tổ tìm thấy trong workspace.Honeycombs:", #hives)
 
-	for _, hive in ipairs(getSortedHoneycombs()) do
-		if not isHiveOccupied(hive) then
-			local parts, prompts, clickDetectors = collectClaimTargets(hive)
-			local circle = parts[1]
-			if circle then
-				local _, hrp, humanoid = getCharacterParts()
-				moveToCircle(hrp, humanoid, circle)
-				task.wait(0.2)
-				triggerClaimActions(hive, parts, prompts, clickDetectors)
-				task.wait(0.65)
-
-				if hasClaimedHive() or isHiveOwnedByLocalPlayer(hive) then
-					print("[ClaimHive] Successfully claimed hive:", tostring(hive.Name))
-					return true
-				end
+	for _, hive in ipairs(hives) do
+		if not isHiveTaken(hive) then
+			local pad = findClaimPad(hive)
+			print("[ClaimHive] Thử tổ:", hive.Name, "| Pad:", pad and pad.Name or "nil")
+			if pad and walkAndClaimOnPad(hive, pad) then
+				print("[ClaimHive] Nhận tổ thành công tại:", hive.Name)
+				return
 			end
 		end
 	end
 
-	warn("[ClaimHive] Checked available hives, but hive ownership could not be confirmed.")
-	return false
-end
-
-task.spawn(claimHiveOnly)
+	warn("[ClaimHive] Chưa nhận được tổ. Hãy mở F9 gửi giúp dòng warn/print cuối cùng hoặc tên part vòng claim.")
+end)
