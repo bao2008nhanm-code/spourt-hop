@@ -29,13 +29,9 @@ local Config = {
 		fieldInterval = 10,
 		autodig = true,
 		digInterval = 100,     -- mili giây giữa mỗi lần dig
-		field2 = "None",       -- Field 2 (chỉ dùng khi bật Farm Multiple Fields)
-		field3 = "None",       -- Field 3
-		farmMultiple = false,  -- Farm Multiple Fields: xoay Field 1 -> 2 -> 3 theo fieldInterval
+		rotateFields = false,  -- xoay vòng giữa các field được chọn
 		autosprinkler = true,
 		sprinklerpos = "Top",
-		sprinklerType = "Basic", -- Basic/Supreme Saturator = 1 điểm, Silver Soakers = 2, Golden Gushers = 3, Diamond Drenchers = 4
-		sprinklerJump = true,    -- nhảy khi đặt sprinkler
 		sprinklerDuration = 600, -- giây trước khi đặt lại sprinkler
 		flowerRouting = false,  -- Flower Health Routing: ưu tiên điểm có nhiều hoa còn phấn
 		flowerRadius = 30,      -- Flower Health Radius (studs, 10-60)
@@ -121,10 +117,6 @@ Config.hive = {
 	tryOtherSlots = true, -- nếu slot đó có người rồi thì thử slot khác
 }
 
-Config.debug = {
-	stopEverything = false, -- true = dừng autofarm, auto dig và progression
-}
-
 local Options = {
 	field = {
 		"Pine Tree Forest", "Sunflower Field", "Dandelion Field", "Mushroom Field", "Blue Flower Field",
@@ -134,7 +126,6 @@ local Options = {
 	},
 	pattern = { "CornerXSnake", "Spiral", "Snake", "Circle" },
 	movement = { "Tween", "Walk" },
-	sprinklerType = { "Basic", "Supreme Saturator", "Silver Soakers", "Golden Gushers", "Diamond Drenchers" },
 	sprinklerpos = {
 		"Center", "Top", "Bottom", "Left", "Right",
 		"Top Left", "Top Right", "Bottom Left", "Bottom Right",
@@ -391,8 +382,8 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(640, 440)
-main.Position = UDim2.new(0.5, -320, 0.5, -220)
+main.Size = UDim2.fromOffset(640, 400)
+main.Position = UDim2.new(0.5, -320, 0.5, -200)
 main.BackgroundColor3 = Theme.Background
 main.BorderSizePixel = 0
 main.Parent = gui
@@ -458,7 +449,6 @@ content.Parent = main
 local tabs = {}
 local currentTab
 local Renderers = {} -- để làm mới toggle khi đổi giá trị từ code
-local Refreshers = {} -- làm mới dropdown/slider/ẩn-hiện hàng, chạy mỗi giây
 
 local function selectTab(tab)
 	if currentTab then
@@ -510,7 +500,7 @@ local function addTab(name)
 		l.Font = Enum.Font.GothamBold
 	end
 
-	function tab:Toggle(text, path, onChange)
+	function tab:Toggle(text, path)
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, 34)
 		row.BackgroundColor3 = Theme.Element
@@ -548,9 +538,7 @@ local function addTab(name)
 		pill.MouseButton1Click:Connect(function()
 			setPath(path, not getPath(path))
 			render()
-			if onChange then onChange(getPath(path)) end
 		end)
-		return row
 	end
 
 	function tab:Slider(text, path, min, max)
@@ -589,7 +577,6 @@ local function addTab(name)
 			valueLabel.Text = tostring(getPath(path))
 		end
 		render()
-		table.insert(Refreshers, render)
 
 		local sliding = false
 		local function update(x)
@@ -613,7 +600,6 @@ local function addTab(name)
 				sliding = false
 			end
 		end)
-		return row
 	end
 
 	-- Dropdown đơn giản: bấm để chuyển qua từng lựa chọn
@@ -635,21 +621,12 @@ local function addTab(name)
 		v.Size = UDim2.new(0.5, -12, 1, 0)
 		v.Position = UDim2.new(0.5, 0, 0, 0)
 
-		local function render()
-			v.Text = tostring(getPath(path))
-		end
-		table.insert(Refreshers, render)
-
-		-- chuột trái: lựa chọn kế tiếp, chuột phải: lựa chọn trước đó
-		local function step(direction)
+		row.MouseButton1Click:Connect(function()
 			local index = table.find(list, getPath(path)) or 0
-			index = (index - 1 + direction) % #list + 1
+			index = index % #list + 1
 			setPath(path, list[index])
-			render()
-		end
-		row.MouseButton1Click:Connect(function() step(1) end)
-		row.MouseButton2Click:Connect(function() step(-1) end)
-		return row, l
+			v.Text = list[index]
+		end)
 	end
 
 	function tab:Button(text, callback)
