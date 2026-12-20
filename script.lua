@@ -29,10 +29,16 @@ local Config = {
 		fieldInterval = 10,
 		autodig = true,
 		digInterval = 100,     -- mili giây giữa mỗi lần dig
-		rotateFields = false,  -- xoay vòng giữa các field được chọn
+		field2 = "None",       -- Field 2 (chỉ dùng khi bật Farm Multiple Fields)
+		field3 = "None",       -- Field 3
+		farmMultiple = false,  -- Farm Multiple Fields: xoay Field 1 -> 2 -> 3 theo fieldInterval
 		autosprinkler = true,
 		sprinklerpos = "Top",
+		sprinklerType = "Basic", -- Basic/Supreme Saturator = 1 điểm, Silver Soakers = 2, Golden Gushers = 3, Diamond Drenchers = 4
+		sprinklerJump = true,    -- nhảy khi đặt sprinkler
 		sprinklerDuration = 600, -- giây trước khi đặt lại sprinkler
+		flowerRouting = false,  -- Flower Health Routing: ưu tiên điểm có nhiều hoa còn phấn
+		flowerRadius = 30,      -- Flower Health Radius (studs, 10-60)
 		-- true = được phép farm field đó
 		allowedFields = {
 			["Pine Tree Forest"] = true,
@@ -115,6 +121,10 @@ Config.hive = {
 	tryOtherSlots = true, -- nếu slot đó có người rồi thì thử slot khác
 }
 
+Config.debug = {
+	stopEverything = false, -- true = dừng autofarm, auto dig và progression
+}
+
 local Options = {
 	field = {
 		"Pine Tree Forest", "Sunflower Field", "Dandelion Field", "Mushroom Field", "Blue Flower Field",
@@ -124,6 +134,7 @@ local Options = {
 	},
 	pattern = { "CornerXSnake", "Spiral", "Snake", "Circle" },
 	movement = { "Tween", "Walk" },
+	sprinklerType = { "Basic", "Supreme Saturator", "Silver Soakers", "Golden Gushers", "Diamond Drenchers" },
 	sprinklerpos = {
 		"Center", "Top", "Bottom", "Left", "Right",
 		"Top Left", "Top Right", "Bottom Left", "Bottom Right",
@@ -166,6 +177,20 @@ function Hooks.collectAction()
 	if remote and remote:IsA("RemoteEvent") then
 		remote:FireServer()
 	end
+end
+
+-- Trả về danh sách hoa (workspace.Flowers). Đổi nếu game bạn lưu hoa ở chỗ khác
+function Hooks.getFlowers()
+	local folder = workspace:FindFirstChild("Flowers")
+	return folder and folder:GetChildren() or {}
+end
+
+-- Hoa còn phấn không? Mặc định đọc Attribute "Pollen" hoặc "Health" (> 0 là còn).
+-- Nếu hoa không có attribute nào thì coi như còn phấn.
+function Hooks.flowerHasPollen(flower)
+	local value = flower:GetAttribute("Pollen") or flower:GetAttribute("Health")
+	if value == nil then return true end
+	return value > 0
 end
 
 -- Vị trí hive của người chơi (Vector3). Đổi cho khớp cách game bạn lưu hive
@@ -366,8 +391,8 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(640, 400)
-main.Position = UDim2.new(0.5, -320, 0.5, -200)
+main.Size = UDim2.fromOffset(640, 440)
+main.Position = UDim2.new(0.5, -320, 0.5, -220)
 main.BackgroundColor3 = Theme.Background
 main.BorderSizePixel = 0
 main.Parent = gui
@@ -433,6 +458,7 @@ content.Parent = main
 local tabs = {}
 local currentTab
 local Renderers = {} -- để làm mới toggle khi đổi giá trị từ code
+local Refreshers = {} -- làm mới dropdown/slider/ẩn-hiện hàng, chạy mỗi giây
 
 local function selectTab(tab)
 	if currentTab then
@@ -484,7 +510,7 @@ local function addTab(name)
 		l.Font = Enum.Font.GothamBold
 	end
 
-	function tab:Toggle(text, path)
+	function tab:Toggle(text, path, onChange)
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, 34)
 		row.BackgroundColor3 = Theme.Element
@@ -522,7 +548,9 @@ local function addTab(name)
 		pill.MouseButton1Click:Connect(function()
 			setPath(path, not getPath(path))
 			render()
+			if onChange then onChange(getPath(path)) end
 		end)
+		return row
 	end
 
 	function tab:Slider(text, path, min, max)
@@ -561,6 +589,7 @@ local function addTab(name)
 			valueLabel.Text = tostring(getPath(path))
 		end
 		render()
+		table.insert(Refreshers, render)
 
 		local sliding = false
 		local function update(x)
@@ -584,6 +613,7 @@ local function addTab(name)
 				sliding = false
 			end
 		end)
+		return row
 	end
 
 	-- Dropdown đơn giản: bấm để chuyển qua từng lựa chọn
@@ -605,12 +635,21 @@ local function addTab(name)
 		v.Size = UDim2.new(0.5, -12, 1, 0)
 		v.Position = UDim2.new(0.5, 0, 0, 0)
 
-		row.MouseButton1Click:Connect(function()
+		local function render()
+			v.Text = tostring(getPath(path))
+		end
+		table.insert(Refreshers, render)
+
+		-- chuột trái: lựa chọn kế tiếp, chuột phải: lựa chọn trước đó
+		local function step(direction)
 			local index = table.find(list, getPath(path)) or 0
-			index = index % #list + 1
+			index = (index - 1 + direction) % #list + 1
 			setPath(path, list[index])
-			v.Text = list[index]
-		end)
+			render()
+		end
+		row.MouseButton1Click:Connect(function() step(1) end)
+		row.MouseButton2Click:Connect(function() step(-1) end)
+		return row, l
 	end
 
 	function tab:Button(text, callback)
@@ -668,6 +707,8 @@ farmTab:Dropdown("Field", "autofarm.field", Options.field)
 farmTab:Dropdown("Pattern", "autofarm.pattern", Options.pattern)
 farmTab:Toggle("Collect Tokens", "autofarm.collectTokens")
 farmTab:Slider("Token Radius", "autofarm.tokenRadius", 10, 100)
+farmTab:Toggle("Flower Health Routing", "autofarm.flowerRouting")
+farmTab:Slider("Flower Health Radius", "autofarm.flowerRadius", 10, 60)
 farmTab:Section("Dig")
 farmTab:Toggle("Auto Dig", "autofarm.autodig")
 farmTab:Slider("Dig Interval (ms)", "autofarm.digInterval", 30, 500)
@@ -677,6 +718,82 @@ farmTab:Dropdown("Sprinkler Position", "autofarm.sprinklerpos", Options.sprinkle
 farmTab:Slider("Place Again After (s)", "autofarm.sprinklerDuration", 60, 1800)
 
 local FieldState = { last = os.clock() }
+
+-- Flower Health Routing: lập chỉ mục hoa theo lưới 16x16, chọn ô có nhiều hoa còn phấn nhất
+local GRID = 16
+local FlowerRouting = { grid = {}, builtAt = 0, builtField = nil, target = nil }
+
+local function cellKey(gx, gz)
+	return gx .. ":" .. gz
+end
+
+local function buildFlowerGrid(fieldPart)
+	local grid = {}
+	local center, half = fieldPart.Position, fieldPart.Size / 2
+	for _, flower in ipairs(Hooks.getFlowers()) do
+		local part = flower:IsA("BasePart") and flower or flower:FindFirstChildWhichIsA("BasePart")
+		if part then
+			local p = part.Position
+			if math.abs(p.X - center.X) <= half.X and math.abs(p.Z - center.Z) <= half.Z then
+				local gx, gz = math.floor(p.X / GRID), math.floor(p.Z / GRID)
+				local key = cellKey(gx, gz)
+				local cell = grid[key]
+				if not cell then
+					cell = { gx = gx, gz = gz, flowers = {} }
+					grid[key] = cell
+				end
+				table.insert(cell.flowers, { pos = p, alive = Hooks.flowerHasPollen(flower) })
+			end
+		end
+	end
+	return grid
+end
+
+-- Trả về vị trí tốt nhất (Vector3) hoặc nil nếu không có hoa còn phấn
+local function pickFlowerTarget(fieldPart, rootPosition)
+	local now = os.clock()
+	if FlowerRouting.builtField ~= Config.autofarm.field or now - FlowerRouting.builtAt >= 1.5 then
+		FlowerRouting.grid = buildFlowerGrid(fieldPart)
+		FlowerRouting.builtAt = now
+		FlowerRouting.builtField = Config.autofarm.field
+	end
+
+	local radius = Config.autofarm.flowerRadius
+	local reach = math.ceil(radius / GRID)
+	local bestScore, bestPos = math.huge, nil
+
+	for _, cell in pairs(FlowerRouting.grid) do
+		local cellCenter = Vector3.new((cell.gx + 0.5) * GRID, fieldPart.Position.Y, (cell.gz + 0.5) * GRID)
+
+		-- đếm hoa còn phấn trong bán kính quanh ô (chỉ duyệt các ô lân cận)
+		local flowerCount = 0
+		for dx = -reach, reach do
+			for dz = -reach, reach do
+				local near = FlowerRouting.grid[cellKey(cell.gx + dx, cell.gz + dz)]
+				if near then
+					for _, f in ipairs(near.flowers) do
+						if f.alive then
+							local off = f.pos - cellCenter
+							if Vector3.new(off.X, 0, off.Z).Magnitude <= radius then
+								flowerCount += 1
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if flowerCount > 0 then
+			local dist = (Vector3.new(cellCenter.X, rootPosition.Y, cellCenter.Z) - rootPosition).Magnitude
+			local score = dist - flowerCount * 0.5 -- score thấp hơn = tốt hơn
+			if score < bestScore then
+				bestScore, bestPos = score, cellCenter
+			end
+		end
+	end
+
+	return bestPos
+end
 local SprinklerState = { field = nil, at = 0 }
 
 -- Vị trí đặt sprinkler so với tâm field (theo kích thước field)
@@ -928,6 +1045,18 @@ task.spawn(function()
 				SprinklerState.field = Config.autofarm.field
 				SprinklerState.at = os.clock()
 				task.wait(0.5)
+			end
+		end
+
+		-- Flower Health Routing: đi tới điểm có nhiều hoa còn phấn nhất
+		if Config.autofarm.flowerRouting and fieldPart then
+			local target = pickFlowerTarget(fieldPart, root.Position)
+			if target then
+				FlowerRouting.target = target
+				local flat = Vector3.new(target.X - root.Position.X, 0, target.Z - root.Position.Z)
+				if flat.Magnitude > 6 then
+					moveTo(target + Vector3.new(0, 3, 0))
+				end
 			end
 		end
 
