@@ -856,15 +856,27 @@ task.spawn(function()
 	end
 end)
 
+-- Debug: in ra Output lý do autofarm đang không chạy (chỉ in khi lý do đổi)
+local lastReason
+local function why(reason)
+	if reason ~= lastReason then
+		lastReason = reason
+		print("[Autofarm] " .. reason)
+	end
+end
+
 -- Autofarm
 task.spawn(function()
 	while task.wait(0.2) do
-		if not Config.autofarm.enabled then continue end
+		if not Config.autofarm.enabled then why("Autofarm đang TẮT (bật toggle Enable Autofarm)") continue end
 		local root = getRoot()
-		if not root then continue end
+		if not root then why("Không thấy HumanoidRootPart") continue end
 
 		-- Phải có hive rồi mới farm (đợi Auto Claim Hive xong)
-		if not Hooks.hasHive() then continue end
+		if not Hooks.hasHive() then
+			why("Chưa có hive: workspace.Hives." .. player.Name .. " không tồn tại -> sửa Hooks.getHivePosition")
+			continue
+		end
 
 		-- Convert khi đầy
 		if Config.convert.enabled then
@@ -896,6 +908,11 @@ task.spawn(function()
 
 		-- Đi đến field
 		local fieldPart = Hooks.getFieldPart(Config.autofarm.field)
+		if not fieldPart then
+			why("Không tìm thấy field '" .. Config.autofarm.field .. "' trong workspace.Fields -> sửa Hooks.getFieldPart")
+		else
+			why("Đang farm tại " .. Config.autofarm.field)
+		end
 		if fieldPart and (root.Position - fieldPart.Position).Magnitude > fieldPart.Size.X / 2 then
 			moveTo(fieldPart.Position + Vector3.new(0, 3, 0))
 		end
