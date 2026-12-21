@@ -1,88 +1,163 @@
 --[[
-	Atlas-style control panel + config-driven farm loop
-	Dùng cho GAME CỦA BẠN trong Roblox Studio.
-
-	Cách dùng:
-	1. Đặt file này thành LocalScript trong StarterPlayer > StarterPlayerScripts
-	2. Chỉnh bảng Hooks bên dưới cho khớp với game của bạn
-	3. Nhấn RightShift để ẩn/hiện giao diện
+	Atlas-style control panel + config-driven farm loop (patched for Studio + Atlas v1.0)
+	Đặt LocalScript trong StarterPlayer > StarterPlayerScripts. Nhấn RightShift để ẩn/hiện.
 ]]
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 --------------------------------------------------------------------
--- CONFIG (cấu trúc theo file JSON của bạn, rút gọn)
+-- CONFIG
 --------------------------------------------------------------------
 local Config = {
+	home = {
+		startedAt = os.clock(),
+		sessionHoney = 0,
+	},
 	autofarm = {
 		enabled = false,
 		field = "Pine Tree Forest",
 		pattern = "CornerXSnake",
+		nearPosition = "Center", -- Center | Left | Right (Atlas v1.0)
+		faceMode = "None",       -- None | BodyGyro | ShiftLock
 		collectTokens = true,
+		ignoreHoneyToken = false,
 		tokenRadius = 40,
 		fieldInterval = 10,
 		autodig = true,
-		digInterval = 100,     -- mili giây giữa mỗi lần dig
-		rotateFields = false,  -- xoay vòng giữa các field được chọn
+		digInterval = 100,
+		field2 = "None",
+		field3 = "None",
+		farmMultiple = false,
 		autosprinkler = true,
 		sprinklerpos = "Top",
-		sprinklerDuration = 600, -- giây trước khi đặt lại sprinkler
-		flowerRouting = false,  -- Flower Health Routing: ưu tiên điểm có nhiều hoa còn phấn
-		flowerRadius = 30,      -- Flower Health Radius (studs, 10-60)
-		-- true = được phép farm field đó
+		sprinklerType = "Basic",
+		sprinklerJump = true,
+		sprinklerDuration = 600,
+		flowerRouting = false,
+		flowerRadius = 30,
+		farmBloom = false,
+		farmPetal = false,
+		farmBubble = false,
+		farmFire = false,
+		farmFireflies = false,
+		farmFuzzyBomb = false,
 		allowedFields = {
-			["Pine Tree Forest"] = true,
-			["Sunflower Field"] = false,
-			["Dandelion Field"] = false,
-			["Mushroom Field"] = false,
-			["Blue Flower Field"] = false,
-			["Clover Field"] = false,
-			["Spider Field"] = false,
-			["Strawberry Field"] = false,
-			["Bamboo Field"] = false,
-			["Pineapple Patch"] = false,
-			["Stump Field"] = false,
-			["Cactus Field"] = false,
-			["Pumpkin Patch"] = false,
-			["Rose Field"] = false,
-			["Mountain Top Field"] = false,
-			["Coconut Field"] = false,
-			["Pepper Patch"] = false,
+			["Pine Tree Forest"] = true, ["Sunflower Field"] = false, ["Dandelion Field"] = false,
+			["Mushroom Field"] = false, ["Blue Flower Field"] = false, ["Clover Field"] = false,
+			["Spider Field"] = false, ["Strawberry Field"] = false, ["Bamboo Field"] = false,
+			["Pineapple Patch"] = false, ["Stump Field"] = false, ["Cactus Field"] = false,
+			["Pumpkin Patch"] = false, ["Rose Field"] = false, ["Mountain Top Field"] = false,
+			["Coconut Field"] = false, ["Pepper Patch"] = false,
 		},
 	},
 	convert = {
 		enabled = true,
-		convertAt = 100,       -- % túi đầy thì convert
-		instantConvert = false, -- dùng Micro Converter, không cần về hive
+		convertAt = 100,
+		instantConvert = false,
 		waitBeforeConverting = true,
-		timeToWait = 1,        -- giây chờ trước khi convert
-		convertTimeout = 60,   -- giây tối đa chờ pollen về 0
+		timeToWait = 1,
+		convertTimeout = 60,
 		useBalloon = true,
-		balloonAt = 50,        -- % balloon thì đi convert balloon
+		balloonAt = 50,
+		convertBalloonWhenFull = false,
+		convertOnlyInField = false,
+		useCoconutAt = 85,
+		enzymeForBalloon = false,
+		resetWhenConverting = false,
 	},
 	autoquest = {
 		enabled = false,
 		feedbees = true,
 		pollen = true,
 		mobs = false,
+		checkInterval = 30,
+		npcs = {
+			["Black Bear"] = true, ["Brown Bear"] = true, ["Mother Bear"] = true,
+			["Panda Bear"] = true, ["Science Bear"] = true, ["Polar Bear"] = true,
+			["Bucko Bee"] = true, ["Riley Bee"] = true, ["Honey Bee"] = false,
+			["Spirit Bear"] = false, ["Dapper Bear"] = false,
+		},
 	},
 	planters = {
 		enabled = false,
+		method = "Nectar", -- Nectar | Manual | Circle
+		hiveColor = "Red", -- Red | Blue | White
+		harvestByPercent = false,
 		harvestAt = 100,
+		harvestByTime = true,
+		harvestHours = 2,
+		farmInField = false,
+		minNectarHours = 18,
+		nectarPriority = { Comforting = 5, Refreshing = 2, Invigorating = 1, Satisfying = 3, Motivating = 4 },
+		autoCondenseNectar = false,
+		condenseType = "Comforting",
 	},
-	vars = {
-		movement = "Tween",    -- "Tween" hoặc "Walk"
-		tweenspeed = 8,
-		walkspeed = 16,
+	toys = {
+		enabled = false,
+		allowInterrupt = true,
+		autoBooster = false,
+		rewindBooster = false,
+		boosters = { Mountain = false, Blue = false, Red = true, FieldDice = false, LoadedDice = false, Glitter = true },
+		minFieldBoosts = 1,
+		wantFieldBoosts = 2,
+		dispensers = { Glue = true, AntPass = false, Coconut = false, Blueberry = false, Strawberry = false, Honey = false, Treat = false },
+		memoryMatch = { normal = false, mega = false, night = false, extreme = false },
+		windShrine = { enabled = false, itemName = "Red Extract", amount = 2, checkFavor = false },
+		materials = {
+			enabled = false,
+			gumdrops = false,
+			gumdropInterval = 15,
+			stinger = false,
+			enzyme = false,
+			glue = false,
+			oil = false,
+			snowball = false,
+			blueExtract = false,
+			redExtract = false,
+		},
 	},
-	-- Auto Progression: route theo định dạng bạn gửi
-	-- "Bees" trong một mục Codes = số ong tối thiểu để dùng code đó
+	stickers = {
+		stackerEnabled = false,
+		stackerMode = "Stickers", -- Stickers | Tickets
+		autoDelete = false,
+		autoPrinter = false,
+		printerEgg = "Gifted Silver Egg",
+		collectHiveStickers = false,
+	},
+	misc = {
+		autoHoneyStorm = false,
+		autoWealthClock = true,
+		autoSamovar = false,
+		autoMeteor = false,
+		autoMoonAmulet = false,
+		autoSSA = false,
+		rollDoublePassive = false,
+	},
+	beequips = {
+		autoBuy = false,
+		lowSlot = false,
+		autoDelete = false,
+		showRealPotential = false,
+	},
+	hiveRoll = {
+		autoRoyalJelly = false,
+		stopOnAnyGifted = false,
+		stopOnMythic = false,
+		autoGiftedBasic = false,
+		autoMutation = false,
+		feedBitterberry = false,
+		mutationByRJ = false,
+		berryBatch = 50,
+	},
+	puffshroom = { enabled = false, minLevel = 1, maxLevel = 20, maintainBlessing = false },
+	vars = { movement = "Tween", tweenspeed = 8, walkspeed = 16 },
 	progression = {
 		enabled = false,
 		route = {
@@ -91,31 +166,142 @@ local Config = {
 			{ Type = "Codes", Data = "ThreeBeeVee", Bees = 35 },
 			{ Type = "Field", Data = { "Dandelion Field", "Bamboo Field", "Pineapple Patch", "Pine Tree Forest" } },
 			{ Type = "Event Bee", Data = { "Tabby", "Festive", "Gummy", "Vicious", "Puppy" } },
-			{
-				Type = "Purchase",
-				Craft = true,
-				Data = {
-					"Backpack", "Magnet", "Canister", "Vacuum", "Belt Pocket", "Compressor", "Super-Scooper",
-					"Helmet", "Port-O-Hive", "Electro-Magnet", "Honey Dipper", "Propeller Hat", "Looker Guard",
-					"Brave Guard", "Hiking Boots", "Belt Bag", "Bubble Wand", "Basic Sprinkler", "PlasticPlanter",
-					"Beekeeper's Mask", "Beekeeper's Boots", "Mondo Belt Bag", "Blue Port-O-Hive", "Silver Soakers",
-					"Elite Blue Guard", "Elite Red Guard", "CandyPlanter", "Glider", "Porcelain Dipper",
-					"Porcelain Port-O-Hive", "Blue ClayPlanter", "Red ClayPlanter", "Bubble Mask", "Cobalt Guard",
-					"Golden Gushers", "TackyPlanter", "Diamond Mask", "Honeycomb Belt", "Crimson Guard",
-					"Diamond Drenchers", "Coconut Canister", "PesticidePlanter", "The Supreme Saturator",
-					"Gummy Boots", "PetalPlanter",
-				},
-			},
+			{ Type = "Purchase", Craft = true, Data = { "Backpack", "Basic Sprinkler", "Silver Soakers", "Golden Gushers", "Diamond Drenchers", "The Supreme Saturator" } },
 			{ Type = "Bees", Data = 26 },
 		},
 	},
+	hive = { autoclaim = true, slot = 4, tryOtherSlots = true },
+	rbc = {
+		enabled = false,
+		preset = "Red", -- Red | Blue | White
+		drivesToBuy = { Blue = true, Red = true, White = true, Glitched = true },
+		drivesToUse = { Blue = false, Red = false, White = false, Glitched = false },
+		quitAfterRound = false,
+		maxRound = 15,
+		disableAfterRound = false,
+		autoBuyPass = false,
+		passCooldown = 20,
+		maintainPrecision = false,
+		precisionMinRound = 15,
+		rerollForDigital = false,
+		maxDigitalRerolls = 2,
+		killCogmowers = false,
+		chaseMobs = false,
+		autoUseMaterials = false,
+		gooMethod = "Gumdrops", -- Bees | Gumdrops
+		autoHomePay = false,
+		homePayMinLv = 5,
+		chooseHighCogs = false,
+		rerollWrongColor = false,
+		rerollMinRound = 15,
+		autoBuyUpgrades = false,
+		lockUpgrades = false,
+		rerollAfterBuy = false,
+		maxUpgradeRerolls = 2,
+		autoEquipMask = false,
+		autoEquipTool = false,
+		equipMinRound = 15,
+		autoCogAmulet = false,
+		keepCogAmulet = true,
+	},
+	webhook = {
+		enabled = false,
+		url = "",
+		interval = 15,
+		sendHoney = true,
+		sendPlanters = true,
+		sendBosses = true,
+		sendDrops = false,
+	},
+	profiles = {
+		preset = "Default", -- Default | Blue | Red
+		autoLoadForUser = false,
+	},
+	antilag = {
+		hideTokens = false,
+		hideBees = false,
+		hideParticles = false,
+		hideTargets = false,
+		hideOtherPlayers = false,
+		destroyBalloons = false,
+		destroyDecor = false,
+	},
+	debug = {
+		stopEverything = false,
+		farmMultiple = false,
+		anonymousMode = false,
+		mobileToggleButton = false,
+		showConsole = false,
+		autoRejoin = false,
+	},
+	questModes = {
+		autoClaim = true,
+		mainQuests = true,
+		repeatableQuests = true,
+		gooMethod = "Bees", -- Bees | Gumdrops
+		autoFeedBees = false,
+		autoLevelBees = false,
+		autoRoyalJelly = false,
+		autoPlantersInQuest = false,
+	},
+	bosses = {
+		autoDemonMask = false,
+		autoStinger = false,
+		autoSaw = false,
+		waitForBabyLove = false,
+		killTunnelBear = false,
+		killKingBeetle = false,
+		autoKingAmulet = false,
+		keepKingAmulet = true,
+		killVicious = false,
+		giftedViciousOnly = false,
+		viciousMinLevel = 1,
+		viciousMaxLevel = 12,
+		killCoconutCrab = false,
+		crabMethod = "Walk", -- Walk | Fly
+		autoOil = false,
+		killMondo = false,
+		collectMondoLoot = true,
+		mondoTimeout = 120,
+		killWindy = false,
+		windyMinLevel = 1,
+		windyMaxLevel = 25,
+		donateCloudVial = false,
+		killAnt = false,
+		autoBuyAntPass = false,
+		autoAntAmulet = false,
+		keepAntAmulet = true,
+		killSnail = false,
+		autoSnailAmulet = false,
+		keepSnailAmulet = true,
+		killCommando = false,
+		commandoMethod = "Walk", -- Walk | Swing
+		autoStickBug = false,
+		stickBugFly = false,
+		destroyTotem = true,
+		collectStickLoot = false,
+		autoSummonStick = false,
+		stickUseTickets = false,
+		autoStickAmulet = false,
+		keepStickAmulet = true,
+	},
+	combat = {
+		enabled = false,
+		radius = 40,
+		huntRadius = 150,
+		stayDistance = 8,
+		maxFightTime = 30,
+		skipTime = 20,
+		attackInterval = 150,
+		targets = {
+			["Ladybug"] = true, ["Rhino Beetle"] = true, ["Spider"] = true,
+			["Scorpion"] = true, ["Mantis"] = true, ["Werewolf"] = true,
+			["Ant"] = true, ["Tunnel Bear"] = false, ["King Beetle"] = false,
+			["Coconut Crab"] = false, ["Stump Snail"] = false, ["Commando Chick"] = false,
+		},
+	},
 }
-
-Config.hive = {
-	autoclaim = true,
-	slot = 4,          -- slot hive ưu tiên (1-6)
-	tryOtherSlots = true, -- nếu slot đó có người rồi thì thử slot khác
-}
+Config.autofarm.farmMultiple = Config.debug.farmMultiple
 
 local Options = {
 	field = {
@@ -125,199 +311,222 @@ local Options = {
 		"Coconut Field", "Pepper Patch",
 	},
 	pattern = { "CornerXSnake", "Spiral", "Snake", "Circle" },
+	nearPosition = { "Center", "Left", "Right" },
+	faceMode = { "None", "BodyGyro", "ShiftLock" },
 	movement = { "Tween", "Walk" },
-	sprinklerpos = {
-		"Center", "Top", "Bottom", "Left", "Right",
-		"Top Left", "Top Right", "Bottom Left", "Bottom Right",
-	},
+	sprinklerType = { "Basic", "Supreme Saturator", "Silver Soakers", "Golden Gushers", "Diamond Drenchers" },
+	npc = { "Black Bear", "Brown Bear", "Mother Bear", "Panda Bear", "Science Bear", "Polar Bear", "Bucko Bee", "Riley Bee", "Honey Bee", "Spirit Bear", "Dapper Bear" },
+	mob = { "Ladybug", "Rhino Beetle", "Spider", "Scorpion", "Mantis", "Werewolf", "Ant", "Tunnel Bear", "King Beetle", "Coconut Crab", "Stump Snail", "Commando Chick" },
+	sprinklerpos = { "Center", "Top", "Bottom", "Left", "Right", "Top Left", "Top Right", "Bottom Left", "Bottom Right" },
+	gooMethod = { "Bees", "Gumdrops" },
+	crabMethod = { "Walk", "Fly" },
+	commandoMethod = { "Walk", "Swing" },
+	planterMethod = { "Nectar", "Manual", "Circle" },
+	hiveColor = { "Red", "Blue", "White" },
+	nectarType = { "Comforting", "Refreshing", "Invigorating", "Satisfying", "Motivating" },
+	stackerMode = { "Stickers", "Tickets" },
+	configPreset = { "Default", "Blue", "Red" },
 }
 
 --------------------------------------------------------------------
--- HOOKS: nối vào game của bạn ở đây
+-- HOOKS (chỉ ClaimHive và PlayerActivesCommand đã xác nhận từ handoff)
 --------------------------------------------------------------------
-local Hooks = {}
-
--- Trả về (pollen hiện tại, sức chứa)
-function Hooks.getPollen()
-	return player:GetAttribute("Pollen") or 0, player:GetAttribute("Capacity") or 100
+local Hooks = { _fakeWarned = {} }
+local function warnFake(name)
+	if not Hooks._fakeWarned[name] then
+		Hooks._fakeWarned[name] = true
+		warn("[Hooks:FAKE] '" .. name .. "' chưa nối Explorer/Remote thật của game.")
+	end
 end
 
--- Trả về Part đại diện cho field
+local function fireEvent(path, ...)
+	local cur = ReplicatedStorage
+	for _, seg in ipairs(path) do
+		cur = cur and cur:FindFirstChild(seg)
+	end
+	if cur and cur:IsA("RemoteEvent") then
+		cur:FireServer(...)
+		return true
+	end
+	return false
+end
+
+function Hooks.getPollen()
+	warnFake("getPollen")
+	return player:GetAttribute("Pollen") or 0, player:GetAttribute("Capacity") or 100
+end
 function Hooks.getFieldPart(name)
 	local fields = workspace:FindFirstChild("Fields")
 	return fields and fields:FindFirstChild(name)
 end
-
--- Trả về danh sách token/collectible đang có trong map
 function Hooks.getCollectibles()
 	local folder = workspace:FindFirstChild("Collectibles")
 	return folder and folder:GetChildren() or {}
 end
-
--- Gọi khi cần convert (ví dụ fire RemoteEvent của game bạn)
 function Hooks.convert()
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("ConvertPollen")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer()
-	end
+	if not fireEvent({ "ConvertPollen" }) then warnFake("convert") end
 end
-
--- Hành động nông nhẹ trên field (ví dụ click tool)
 function Hooks.collectAction()
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("CollectPollen")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer()
-	end
+	fireEvent({ "CollectPollen" })
 end
-
--- Trả về danh sách hoa (workspace.Flowers). Đổi nếu game bạn lưu hoa ở chỗ khác
 function Hooks.getFlowers()
 	local folder = workspace:FindFirstChild("Flowers")
 	return folder and folder:GetChildren() or {}
 end
-
--- Hoa còn phấn không? Mặc định đọc Attribute "Pollen" hoặc "Health" (> 0 là còn).
--- Nếu hoa không có attribute nào thì coi như còn phấn.
 function Hooks.flowerHasPollen(flower)
-	local value = flower:GetAttribute("Pollen") or flower:GetAttribute("Health")
-	if value == nil then return true end
-	return value > 0
+	local v = flower:GetAttribute("Pollen") or flower:GetAttribute("Health")
+	return v == nil or v > 0
 end
-
--- Vị trí hive của người chơi (Vector3). Đổi cho khớp cách game bạn lưu hive
+function Hooks.getMobs()
+	local folder = workspace:FindFirstChild("Monsters")
+	return folder and folder:GetChildren() or {}
+end
+function Hooks.getMobName(mob)
+	return (mob.Name:gsub("%s*%b()", ""):gsub("%s*%d+$", ""))
+end
+function Hooks.getMobPart(mob)
+	if mob:IsA("BasePart") then return mob end
+	return mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart or mob:FindFirstChildWhichIsA("BasePart", true)
+end
+function Hooks.isMobAlive(mob)
+	if not mob or not mob.Parent then return false end
+	local hum = mob:FindFirstChildOfClass("Humanoid")
+	if hum then return hum.Health > 0 end
+	local hp = mob:GetAttribute("Health")
+	return hp == nil or hp > 0
+end
+function Hooks.attack(mob)
+	local tool = player.Character and player.Character:FindFirstChildOfClass("Tool")
+	if tool then tool:Activate() end
+	fireEvent({ "AttackMob" }, mob)
+end
+function Hooks.getNpcPart(name)
+	local folder = workspace:FindFirstChild("NPCs")
+	local npc = folder and folder:FindFirstChild(name)
+	if not npc then return nil end
+	return npc:IsA("BasePart") and npc or (npc.PrimaryPart or npc:FindFirstChildWhichIsA("BasePart", true))
+end
+function Hooks.getQuests()
+	warnFake("getQuests")
+	local out = {}
+	local folder = player:FindFirstChild("Quests")
+	if not folder then return out end
+	for _, q in ipairs(folder:GetChildren()) do
+		table.insert(out, {
+			npc = q:GetAttribute("Npc") or q.Name,
+			type = q:GetAttribute("Type"),
+			target = q:GetAttribute("Target"),
+			progress = q:GetAttribute("Progress") or 0,
+			goal = q:GetAttribute("Goal") or 1,
+		})
+	end
+	return out
+end
+function Hooks.acceptQuest(npcName) if not fireEvent({ "Events", "GiveQuest" }, npcName) then warnFake("acceptQuest") end end
+function Hooks.completeQuest(npcName) if not fireEvent({ "Events", "CompleteQuest" }, npcName) then warnFake("completeQuest") end end
+function Hooks.feedBees() if not fireEvent({ "Events", "FeedBees" }) then warnFake("feedBees") end end
 function Hooks.getHivePosition()
 	local hives = workspace:FindFirstChild("Hives")
 	local hive = hives and hives:FindFirstChild(player.Name)
 	return hive and hive:GetPivot().Position or nil
 end
-
--- Convert ngay tại chỗ (kiểu Micro Converter), không cần về hive
-function Hooks.instantConvert()
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("InstantConvert")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer()
-	end
+function Hooks.instantConvert() if not fireEvent({ "InstantConvert" }) then warnFake("instantConvert") end end
+function Hooks.getBalloonPercent() return player:GetAttribute("BalloonPercent") or 0 end
+function Hooks.convertBalloon() if not fireEvent({ "ConvertBalloon" }) then warnFake("convertBalloon") end end
+function Hooks.placeSprinkler()
+	fireEvent({ "Events", "PlayerActivesCommand" }, { Name = "Sprinkler Builder" })
 end
-
--- % balloon hiện tại (0-100)
-function Hooks.getBalloonPercent()
-	return player:GetAttribute("BalloonPercent") or 0
-end
-
-function Hooks.convertBalloon()
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("ConvertBalloon")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer()
-	end
-end
-
--- Đặt sprinkler: gọi Events.PlayerActivesCommand với Name = "Sprinkler Builder"
--- (remote này không nhận vị trí, nên nhân vật phải đứng đúng chỗ trước khi gọi;
--- vòng autofarm đã moveTo(target) trước khi gọi hàm này)
-function Hooks.placeSprinkler(position)
-	local events = game:GetService("ReplicatedStorage"):FindFirstChild("Events")
-	local remote = events and events:FindFirstChild("PlayerActivesCommand")
-	if remote and remote:IsA("RemoteEvent") then
-		local args = {
-			[1] = {
-				["Name"] = "Sprinkler Builder"
-			}
-		}
-		remote:FireServer(unpack(args))
-	end
-end
-
--- Số ong hiện có
-function Hooks.getBeeCount()
-	return player:GetAttribute("BeeCount") or 0
-end
-
--- Đã sở hữu item chưa (mặc định: có Value trong player.Inventory)
+function Hooks.getBeeCount() return player:GetAttribute("BeeCount") or 0 end
 function Hooks.hasItem(name)
 	local inv = player:FindFirstChild("Inventory")
 	return inv ~= nil and inv:FindFirstChild(name) ~= nil
 end
-
--- Mua item. Trả về true nếu mua thành công
 function Hooks.purchase(name)
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("PurchaseItem")
-	if remote and remote:IsA("RemoteFunction") then
-		local ok, result = pcall(remote.InvokeServer, remote, name)
-		return ok and result == true
+	local r = ReplicatedStorage:FindFirstChild("PurchaseItem")
+	if r and r:IsA("RemoteFunction") then
+		local ok, res = pcall(r.InvokeServer, r, name)
+		return ok and res == true
 	end
 	return false
 end
+function Hooks.craft(name) fireEvent({ "CraftItem" }, name) end
+function Hooks.redeemCode(code) fireEvent({ "RedeemCode" }, code) end
+function Hooks.claimEventBee(name) fireEvent({ "ClaimEventBee" }, name) end
+function Hooks.claimHive(slot) fireEvent({ "Events", "ClaimHive" }, slot) end
+function Hooks.hasHive() return Hooks.getHivePosition() ~= nil end
+function Hooks.equipMask(name) warnFake("equipMask:" .. tostring(name)) end
+function Hooks.useActiveItem(name) fireEvent({ "Events", "PlayerActivesCommand" }, { Name = name }) end
+function Hooks.hasBabyLove() return player:GetAttribute("BabyLove") == true end
+function Hooks.handleAmulet(kind, keep) warnFake("handleAmulet:" .. tostring(kind)) end
+function Hooks.buyAntPass() warnFake("buyAntPass") end
+function Hooks.donateCloudVial() warnFake("donateCloudVial") end
+function Hooks.summonStickBug(useTickets) warnFake("summonStickBug") end
+function Hooks.feedBeesLevel() warnFake("feedBeesLevel") end
+function Hooks.useRoyalJelly() warnFake("useRoyalJelly") end
+function Hooks.condenseNectar(kind) warnFake("condenseNectar:" .. tostring(kind)) end
+function Hooks.useBooster(name) warnFake("useBooster:" .. tostring(name)) end
+function Hooks.claimDispenser(name) warnFake("claimDispenser:" .. tostring(name)) end
+function Hooks.playMemoryMatch(kind) warnFake("playMemoryMatch:" .. tostring(kind)) end
+function Hooks.donateWindShrine(item, amount) warnFake("donateWindShrine:" .. tostring(item)) end
+function Hooks.checkFavor() warnFake("checkFavor") end
+function Hooks.useMaterial(name) fireEvent({ "Events", "PlayerActivesCommand" }, { Name = name }) end
+function Hooks.stackSticker(mode) warnFake("stackSticker:" .. tostring(mode)) end
+function Hooks.deleteStickers() warnFake("deleteStickers") end
+function Hooks.printSticker(egg) warnFake("printSticker:" .. tostring(egg)) end
+function Hooks.collectHiveStickers() warnFake("collectHiveStickers") end
+function Hooks.triggerMisc(name) warnFake("triggerMisc:" .. tostring(name)) end
+function Hooks.rollAmulet(kind, doublePassive) warnFake("rollAmulet:" .. tostring(kind)) end
+function Hooks.manageBeequips(action) warnFake("manageBeequips:" .. tostring(action)) end
+function Hooks.rollHive(mode) warnFake("rollHive:" .. tostring(mode)) end
+function Hooks.runRBC(action) warnFake("runRBC:" .. tostring(action)) end
+function Hooks.sendWebhook(url, payload) warnFake("sendWebhook") end
+function Hooks.applyAntiLag(cfg) warnFake("applyAntiLag") end
 
--- Craft item (dùng khi mua không được và route có Craft = true)
-function Hooks.craft(name)
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("CraftItem")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer(name)
-	end
-end
-
-function Hooks.redeemCode(code)
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("RedeemCode")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer(code)
-	end
-end
-
-function Hooks.claimEventBee(name)
-	local remote = game:GetService("ReplicatedStorage"):FindFirstChild("ClaimEventBee")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer(name)
-	end
-end
-
--- Claim hive theo số slot (remote lấy từ bạn gửi: Events.ClaimHive)
-function Hooks.claimHive(slot)
-	local events = game:GetService("ReplicatedStorage"):FindFirstChild("Events")
-	local remote = events and events:FindFirstChild("ClaimHive")
-	if remote and remote:IsA("RemoteEvent") then
-		remote:FireServer(slot)
-	end
-end
-
--- Đã có hive chưa (dựa trên getHivePosition, đổi nếu game bạn lưu khác)
-function Hooks.hasHive()
-	return Hooks.getHivePosition() ~= nil
-end
-
--- Trạng thái progression (dùng ở UI và vòng lặp phía dưới)
+--------------------------------------------------------------------
+-- Helpers (hủy tween khi stopEverything, timeout MoveTo)
+--------------------------------------------------------------------
 local Progress = { done = {}, fieldIndex = 0, lastRotate = 0 }
-local progressLabel
+local progressLabel, homeStatsLabel
+local activeTween
 
-local function asList(data)
-	if type(data) == "table" then return data end
-	return { data }
+local function isStopped()
+	return Config.debug.stopEverything == true
 end
 
-local function setStatus(text)
-	if progressLabel then progressLabel.Text = "Status: " .. text end
+local function cancelMotion()
+	if activeTween then
+		activeTween:Cancel()
+		activeTween = nil
+	end
 end
 
---------------------------------------------------------------------
--- Helpers
---------------------------------------------------------------------
+local function asList(data) return type(data) == "table" and data or { data } end
+local function setStatus(text) if progressLabel then progressLabel.Text = "Status: " .. text end end
+
 local function getPath(path)
 	local node = Config
 	for key in string.gmatch(path, "[^%.]+") do
-		node = node[key]
+		node = node and node[key]
 	end
 	return node
 end
 
 local function setPath(path, value)
 	local keys = {}
-	for key in string.gmatch(path, "[^%.]+") do
-		table.insert(keys, key)
-	end
+	for key in string.gmatch(path, "[^%.]+") do table.insert(keys, key) end
 	local node = Config
-	for i = 1, #keys - 1 do
-		node = node[keys[i]]
-	end
+	for i = 1, #keys - 1 do node = node[keys[i]] end
 	node[keys[#keys]] = value
+end
+
+local function deepMerge(dst, src)
+	for k, v in pairs(src) do
+		if type(v) == "table" and type(dst[k]) == "table" then
+			deepMerge(dst[k], v)
+		elseif type(dst[k]) == type(v) or dst[k] == nil then
+			dst[k] = v
+		end
+	end
 end
 
 local function getRoot()
@@ -326,55 +535,60 @@ local function getRoot()
 end
 
 local function moveTo(position)
+	if isStopped() then cancelMotion(); return end
 	local root, humanoid = getRoot()
 	if not root or not humanoid then return end
 	if Config.vars.movement == "Walk" then
+		local done = false
+		local conn = humanoid.MoveToFinished:Connect(function() done = true end)
 		humanoid:MoveTo(position)
-		humanoid.MoveToFinished:Wait()
+		local t0 = os.clock()
+		while not done and not isStopped() and os.clock() - t0 < 4 do
+			task.wait(0.05)
+		end
+		conn:Disconnect()
 	else
-		local distance = (root.Position - position).Magnitude
-		local time = math.max(distance / (Config.vars.tweenspeed * 10), 0.05)
-		local tween = TweenService:Create(root, TweenInfo.new(time, Enum.EasingStyle.Linear), { CFrame = CFrame.new(position) })
-		tween:Play()
-		tween.Completed:Wait()
+		local dist = (root.Position - position).Magnitude
+		local dur = math.max(dist / math.max(Config.vars.tweenspeed * 10, 1), 0.05)
+		cancelMotion()
+		local tw = TweenService:Create(root, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(position) })
+		activeTween = tw
+		tw:Play()
+		while tw.PlaybackState == Enum.PlaybackState.Playing do
+			if isStopped() then cancelMotion(); return end
+			task.wait(0.05)
+		end
+		if activeTween == tw then activeTween = nil end
 	end
 end
 
 --------------------------------------------------------------------
--- Theme
+-- UI (giữ cấu trúc gọn, bổ sung tab Home + Renderers sau Import)
 --------------------------------------------------------------------
 local Theme = {
-	Background = Color3.fromRGB(18, 18, 24),
-	Sidebar = Color3.fromRGB(24, 24, 32),
-	Element = Color3.fromRGB(32, 32, 42),
-	Accent = Color3.fromRGB(94, 129, 244),
-	Text = Color3.fromRGB(235, 235, 245),
-	SubText = Color3.fromRGB(150, 150, 170),
-	Off = Color3.fromRGB(60, 60, 75),
+	Background = Color3.fromRGB(18, 18, 24), Sidebar = Color3.fromRGB(24, 24, 32),
+	Element = Color3.fromRGB(32, 32, 42), Accent = Color3.fromRGB(94, 129, 244),
+	Text = Color3.fromRGB(235, 235, 245), SubText = Color3.fromRGB(150, 150, 170), Off = Color3.fromRGB(60, 60, 75),
 }
 
-local function corner(parent, radius)
+local function corner(parent, r)
 	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius or 6)
+	c.CornerRadius = UDim.new(0, r or 6)
 	c.Parent = parent
-	return c
 end
 
-local function label(parent, text, size, color, alignment)
+local function label(parent, text, size, color, align)
 	local l = Instance.new("TextLabel")
 	l.BackgroundTransparency = 1
 	l.Text = text
 	l.Font = Enum.Font.GothamMedium
 	l.TextSize = size or 14
 	l.TextColor3 = color or Theme.Text
-	l.TextXAlignment = alignment or Enum.TextXAlignment.Left
+	l.TextXAlignment = align or Enum.TextXAlignment.Left
 	l.Parent = parent
 	return l
 end
 
---------------------------------------------------------------------
--- Window
---------------------------------------------------------------------
 local gui = Instance.new("ScreenGui")
 gui.Name = "AtlasStyleUI"
 gui.ResetOnSpawn = false
@@ -382,8 +596,8 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(640, 400)
-main.Position = UDim2.new(0.5, -320, 0.5, -200)
+main.Size = UDim2.fromOffset(640, 440)
+main.Position = UDim2.new(0.5, -320, 0.5, -220)
 main.BackgroundColor3 = Theme.Background
 main.BorderSizePixel = 0
 main.Parent = gui
@@ -401,20 +615,17 @@ title.Size = UDim2.new(1, -20, 1, 0)
 title.Position = UDim2.fromOffset(14, 0)
 title.Font = Enum.Font.GothamBold
 
--- Kéo cửa sổ
 do
 	local dragging, dragStart, startPos
 	titleBar.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = main.Position
+			dragging, dragStart, startPos = true, input.Position, main.Position
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - dragStart
-			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			local d = input.Position - dragStart
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
@@ -430,15 +641,9 @@ sidebar.Position = UDim2.fromOffset(0, 36)
 sidebar.BackgroundColor3 = Theme.Sidebar
 sidebar.BorderSizePixel = 0
 sidebar.Parent = main
-
-local sideLayout = Instance.new("UIListLayout")
-sideLayout.Padding = UDim.new(0, 4)
-sideLayout.Parent = sidebar
-local sidePad = Instance.new("UIPadding")
-sidePad.PaddingTop = UDim.new(0, 8)
-sidePad.PaddingLeft = UDim.new(0, 8)
-sidePad.PaddingRight = UDim.new(0, 8)
-sidePad.Parent = sidebar
+Instance.new("UIListLayout", sidebar).Padding = UDim.new(0, 4)
+local sp = Instance.new("UIPadding", sidebar)
+sp.PaddingTop, sp.PaddingLeft, sp.PaddingRight = UDim.new(0, 8), UDim.new(0, 8), UDim.new(0, 8)
 
 local content = Instance.new("Frame")
 content.Size = UDim2.new(1, -150, 1, -36)
@@ -446,9 +651,7 @@ content.Position = UDim2.fromOffset(150, 36)
 content.BackgroundTransparency = 1
 content.Parent = main
 
-local tabs = {}
-local currentTab
-local Renderers = {} -- để làm mới toggle khi đổi giá trị từ code
+local tabs, currentTab, Renderers, Refreshers = {}, nil, {}, {}
 
 local function selectTab(tab)
 	if currentTab then
@@ -485,10 +688,7 @@ local function addTab(name)
 	page.CanvasSize = UDim2.new()
 	page.Visible = false
 	page.Parent = content
-
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 6)
-	layout.Parent = page
+	Instance.new("UIListLayout", page).Padding = UDim.new(0, 6)
 
 	local tab = { button = button, page = page }
 	tabs[name] = tab
@@ -500,7 +700,7 @@ local function addTab(name)
 		l.Font = Enum.Font.GothamBold
 	end
 
-	function tab:Toggle(text, path)
+	function tab:Toggle(text, path, onChange)
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, 34)
 		row.BackgroundColor3 = Theme.Element
@@ -528,7 +728,7 @@ local function addTab(name)
 		corner(knob, 7)
 
 		local function render()
-			local on = getPath(path)
+			local on = getPath(path) == true
 			TweenService:Create(pill, TweenInfo.new(0.15), { BackgroundColor3 = on and Theme.Accent or Theme.Off }):Play()
 			TweenService:Create(knob, TweenInfo.new(0.15), { Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) }):Play()
 		end
@@ -538,7 +738,9 @@ local function addTab(name)
 		pill.MouseButton1Click:Connect(function()
 			setPath(path, not getPath(path))
 			render()
+			if onChange then onChange(getPath(path)) end
 		end)
+		return row
 	end
 
 	function tab:Slider(text, path, min, max)
@@ -572,22 +774,23 @@ local function addTab(name)
 		corner(fill, 3)
 
 		local function render()
-			local alpha = (getPath(path) - min) / (max - min)
-			fill.Size = UDim2.new(math.clamp(alpha, 0, 1), 0, 1, 0)
-			valueLabel.Text = tostring(getPath(path))
+			local val = tonumber(getPath(path)) or min
+			local alpha = math.clamp((val - min) / math.max(max - min, 1), 0, 1)
+			fill.Size = UDim2.new(alpha, 0, 1, 0)
+			valueLabel.Text = tostring(val)
 		end
 		render()
+		table.insert(Refreshers, render)
 
 		local sliding = false
 		local function update(x)
-			local alpha = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+			local alpha = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
 			setPath(path, math.floor(min + (max - min) * alpha + 0.5))
 			render()
 		end
 		bar.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				sliding = true
-				update(input.Position.X)
+				sliding = true; update(input.Position.X)
 			end
 		end)
 		UserInputService.InputChanged:Connect(function(input)
@@ -600,9 +803,9 @@ local function addTab(name)
 				sliding = false
 			end
 		end)
+		return row
 	end
 
-	-- Dropdown đơn giản: bấm để chuyển qua từng lựa chọn
 	function tab:Dropdown(text, path, list)
 		local row = Instance.new("TextButton")
 		row.Size = UDim2.new(1, 0, 0, 34)
@@ -621,12 +824,18 @@ local function addTab(name)
 		v.Size = UDim2.new(0.5, -12, 1, 0)
 		v.Position = UDim2.new(0.5, 0, 0, 0)
 
-		row.MouseButton1Click:Connect(function()
-			local index = table.find(list, getPath(path)) or 0
-			index = index % #list + 1
-			setPath(path, list[index])
-			v.Text = list[index]
-		end)
+		local function render() v.Text = tostring(getPath(path)) end
+		table.insert(Refreshers, render)
+
+		local function step(dir)
+			local idx = table.find(list, getPath(path)) or 0
+			idx = (idx - 1 + dir) % #list + 1
+			setPath(path, list[idx])
+			render()
+		end
+		row.MouseButton1Click:Connect(function() step(1) end)
+		row.MouseButton2Click:Connect(function() step(-1) end)
+		return row, l
 	end
 
 	function tab:Button(text, callback)
@@ -645,7 +854,7 @@ local function addTab(name)
 
 	function tab:Label(text)
 		local l = label(page, text, 13, Theme.SubText)
-		l.Size = UDim2.new(1, 0, 0, 24)
+		l.Size = UDim2.new(1, 0, 0, 36)
 		l.TextWrapped = true
 		return l
 	end
@@ -670,230 +879,356 @@ local function addTab(name)
 		corner(box)
 		return box
 	end
-
 	return tab
 end
 
 --------------------------------------------------------------------
--- Tabs
+-- TABS (bám Atlas v1.0)
 --------------------------------------------------------------------
+Options.fieldOptional = { "None" }
+for _, name in ipairs(Options.field) do table.insert(Options.fieldOptional, name) end
+
+local homeTab = addTab("Home")
+homeTab:Section("Session Stats")
+homeStatsLabel = homeTab:Label("Uptime: 0s | Server: 0s | Session Honey: 0 | Honey/hr: 0")
+homeTab:Toggle("Stop Everything (Emergency)", "debug.stopEverything", function(on)
+	if on then cancelMotion() end
+end)
+
 local farmTab = addTab("Autofarm")
 farmTab:Section("Farm")
-farmTab:Toggle("Enable Autofarm", "autofarm.enabled")
-farmTab:Dropdown("Field", "autofarm.field", Options.field)
+farmTab:Toggle("Autofarm", "autofarm.enabled")
+local field1Row, field1Label = farmTab:Dropdown("Field", "autofarm.field", Options.field)
+local field2Row = farmTab:Dropdown("Field 2", "autofarm.field2", Options.fieldOptional)
+local field3Row = farmTab:Dropdown("Field 3", "autofarm.field3", Options.fieldOptional)
+local intervalRow = farmTab:Slider("Field Interval (minutes)", "autofarm.fieldInterval", 1, 60)
 farmTab:Dropdown("Pattern", "autofarm.pattern", Options.pattern)
+farmTab:Dropdown("Near Position", "autofarm.nearPosition", Options.nearPosition)
+farmTab:Dropdown("Face Mode", "autofarm.faceMode", Options.faceMode)
 farmTab:Toggle("Collect Tokens", "autofarm.collectTokens")
+farmTab:Toggle("Ignore Honey Token", "autofarm.ignoreHoneyToken")
 farmTab:Slider("Token Radius", "autofarm.tokenRadius", 10, 100)
+farmTab:Section("Auto Sprinkler")
+farmTab:Toggle("Auto Sprinkler", "autofarm.autosprinkler")
+farmTab:Dropdown("Sprinkler Type", "autofarm.sprinklerType", Options.sprinklerType)
+farmTab:Dropdown("Sprinkler Position", "autofarm.sprinklerpos", Options.sprinklerpos)
+farmTab:Toggle("Jump When Placing", "autofarm.sprinklerJump")
+farmTab:Slider("Place Again After (s)", "autofarm.sprinklerDuration", 60, 1800)
+farmTab:Section("Flower & Skills")
 farmTab:Toggle("Flower Health Routing", "autofarm.flowerRouting")
 farmTab:Slider("Flower Health Radius", "autofarm.flowerRadius", 10, 60)
+farmTab:Toggle("Farm Bloom", "autofarm.farmBloom")
+farmTab:Toggle("Farm Petal", "autofarm.farmPetal")
+farmTab:Toggle("Farm Bubble", "autofarm.farmBubble")
+farmTab:Toggle("Farm Fire", "autofarm.farmFire")
+farmTab:Toggle("Farm Fireflies", "autofarm.farmFireflies")
+farmTab:Toggle("Farm Fuzzy Bomb", "autofarm.farmFuzzyBomb")
 farmTab:Section("Dig")
 farmTab:Toggle("Auto Dig", "autofarm.autodig")
 farmTab:Slider("Dig Interval (ms)", "autofarm.digInterval", 30, 500)
-farmTab:Section("Sprinkler")
-farmTab:Toggle("Auto Sprinkler", "autofarm.autosprinkler")
-farmTab:Dropdown("Sprinkler Position", "autofarm.sprinklerpos", Options.sprinklerpos)
-farmTab:Slider("Place Again After (s)", "autofarm.sprinklerDuration", 60, 1800)
 
-local FieldState = { last = os.clock() }
-
--- Flower Health Routing: lập chỉ mục hoa theo lưới 16x16, chọn ô có nhiều hoa còn phấn nhất
-local GRID = 16
-local FlowerRouting = { grid = {}, builtAt = 0, builtField = nil, target = nil }
-
-local function cellKey(gx, gz)
-	return gx .. ":" .. gz
+local function refreshFieldUI()
+	local multi = Config.debug.farmMultiple or Config.autofarm.farmMultiple
+	field1Label.Text = multi and "Field 1" or "Field"
+	field2Row.Visible = multi
+	field3Row.Visible = multi
+	intervalRow.Visible = multi
 end
-
-local function buildFlowerGrid(fieldPart)
-	local grid = {}
-	local center, half = fieldPart.Position, fieldPart.Size / 2
-	for _, flower in ipairs(Hooks.getFlowers()) do
-		local part = flower:IsA("BasePart") and flower or flower:FindFirstChildWhichIsA("BasePart")
-		if part then
-			local p = part.Position
-			if math.abs(p.X - center.X) <= half.X and math.abs(p.Z - center.Z) <= half.Z then
-				local gx, gz = math.floor(p.X / GRID), math.floor(p.Z / GRID)
-				local key = cellKey(gx, gz)
-				local cell = grid[key]
-				if not cell then
-					cell = { gx = gx, gz = gz, flowers = {} }
-					grid[key] = cell
-				end
-				table.insert(cell.flowers, { pos = p, alive = Hooks.flowerHasPollen(flower) })
-			end
-		end
-	end
-	return grid
-end
-
--- Trả về vị trí tốt nhất (Vector3) hoặc nil nếu không có hoa còn phấn
-local function pickFlowerTarget(fieldPart, rootPosition)
-	local now = os.clock()
-	if FlowerRouting.builtField ~= Config.autofarm.field or now - FlowerRouting.builtAt >= 1.5 then
-		FlowerRouting.grid = buildFlowerGrid(fieldPart)
-		FlowerRouting.builtAt = now
-		FlowerRouting.builtField = Config.autofarm.field
-	end
-
-	local radius = Config.autofarm.flowerRadius
-	local reach = math.ceil(radius / GRID)
-	local bestScore, bestPos = math.huge, nil
-
-	for _, cell in pairs(FlowerRouting.grid) do
-		local cellCenter = Vector3.new((cell.gx + 0.5) * GRID, fieldPart.Position.Y, (cell.gz + 0.5) * GRID)
-
-		-- đếm hoa còn phấn trong bán kính quanh ô (chỉ duyệt các ô lân cận)
-		local flowerCount = 0
-		for dx = -reach, reach do
-			for dz = -reach, reach do
-				local near = FlowerRouting.grid[cellKey(cell.gx + dx, cell.gz + dz)]
-				if near then
-					for _, f in ipairs(near.flowers) do
-						if f.alive then
-							local off = f.pos - cellCenter
-							if Vector3.new(off.X, 0, off.Z).Magnitude <= radius then
-								flowerCount += 1
-							end
-						end
-					end
-				end
-			end
-		end
-
-		if flowerCount > 0 then
-			local dist = (Vector3.new(cellCenter.X, rootPosition.Y, cellCenter.Z) - rootPosition).Magnitude
-			local score = dist - flowerCount * 0.5 -- score thấp hơn = tốt hơn
-			if score < bestScore then
-				bestScore, bestPos = score, cellCenter
-			end
-		end
-	end
-
-	return bestPos
-end
-local SprinklerState = { field = nil, at = 0 }
-
--- Vị trí đặt sprinkler so với tâm field (theo kích thước field)
-local function sprinklerOffset(fieldPart)
-	local halfX, halfZ = fieldPart.Size.X * 0.25, fieldPart.Size.Z * 0.25
-	local offsets = {
-		["Center"] = Vector3.zero,
-		["Top"] = Vector3.new(0, 0, -halfZ),
-		["Bottom"] = Vector3.new(0, 0, halfZ),
-		["Left"] = Vector3.new(-halfX, 0, 0),
-		["Right"] = Vector3.new(halfX, 0, 0),
-		["Top Left"] = Vector3.new(-halfX, 0, -halfZ),
-		["Top Right"] = Vector3.new(halfX, 0, -halfZ),
-		["Bottom Left"] = Vector3.new(-halfX, 0, halfZ),
-		["Bottom Right"] = Vector3.new(halfX, 0, halfZ),
-	}
-	return offsets[Config.autofarm.sprinklerpos] or Vector3.zero
-end
-
-local function allowedList()
-	local list = {}
-	for _, name in ipairs(Options.field) do
-		if Config.autofarm.allowedFields[name] then
-			table.insert(list, name)
-		end
-	end
-	return list
-end
-
-local function setAllFields(value)
-	for _, name in ipairs(Options.field) do
-		Config.autofarm.allowedFields[name] = value
-	end
-	for _, r in ipairs(Renderers) do r() end
-end
-
-local fieldsTab = addTab("Fields")
-fieldsTab:Section("Field được phép farm")
-fieldsTab:Toggle("Xoay vòng field đã chọn", "autofarm.rotateFields")
-fieldsTab:Button("Chọn tất cả", function() setAllFields(true) end)
-fieldsTab:Button("Bỏ chọn tất cả", function() setAllFields(false) end)
-for _, name in ipairs(Options.field) do
-	fieldsTab:Toggle(name, "autofarm.allowedFields." .. name)
-end
+table.insert(Refreshers, refreshFieldUI)
+refreshFieldUI()
 
 local convertTab = addTab("Convert")
 convertTab:Section("Convert")
 convertTab:Toggle("Auto Convert", "convert.enabled")
 convertTab:Slider("Convert At (%)", "convert.convertAt", 10, 100)
-convertTab:Toggle("Instant Convert (Micro Converter)", "convert.instantConvert")
+convertTab:Toggle("Instant Convert", "convert.instantConvert")
 convertTab:Toggle("Wait Before Converting", "convert.waitBeforeConverting")
 convertTab:Slider("Time To Wait (s)", "convert.timeToWait", 0, 10)
 convertTab:Slider("Convert Timeout (s)", "convert.convertTimeout", 10, 180)
+convertTab:Toggle("Convert Only When In Field", "convert.convertOnlyInField")
+convertTab:Toggle("Reset When Converting", "convert.resetWhenConverting")
 convertTab:Section("Balloon")
 convertTab:Toggle("Use Balloon", "convert.useBalloon")
 convertTab:Slider("Balloon At (%)", "convert.balloonAt", 10, 100)
+convertTab:Toggle("Convert Balloon When Full", "convert.convertBalloonWhenFull")
+convertTab:Toggle("Enzyme For Balloon", "convert.enzymeForBalloon")
+convertTab:Slider("Use Coconut At (%)", "convert.useCoconutAt", 10, 100)
 
 local questTab = addTab("Autoquest")
-questTab:Section("Quests")
 questTab:Toggle("Enable Autoquest", "autoquest.enabled")
 questTab:Toggle("Feed Bees", "autoquest.feedbees")
 questTab:Toggle("Pollen Quests", "autoquest.pollen")
 questTab:Toggle("Mob Quests", "autoquest.mobs")
+questTab:Slider("Check Interval (s)", "autoquest.checkInterval", 10, 300)
+questTab:Toggle("Auto Claim Quests", "questModes.autoClaim")
+questTab:Toggle("Main Quests", "questModes.mainQuests")
+questTab:Toggle("Repeatable Quests", "questModes.repeatableQuests")
+questTab:Dropdown("Goo Method", "questModes.gooMethod", Options.gooMethod)
+questTab:Toggle("Auto Feed Bees (Quest)", "questModes.autoFeedBees")
+questTab:Toggle("Auto Level Bees", "questModes.autoLevelBees")
+questTab:Toggle("Auto Royal Jelly", "questModes.autoRoyalJelly")
+questTab:Toggle("Planters For Quests", "questModes.autoPlantersInQuest")
+for _, name in ipairs(Options.npc) do questTab:Toggle(name, "autoquest.npcs." .. name) end
+
+local bossTab = addTab("Bosses")
+bossTab:Section("Loadout & Buffs")
+bossTab:Toggle("Auto Demon Mask", "bosses.autoDemonMask")
+bossTab:Toggle("Auto Stinger", "bosses.autoStinger")
+bossTab:Toggle("Auto Star Saw", "bosses.autoSaw")
+bossTab:Toggle("Wait For Baby Love", "bosses.waitForBabyLove")
+bossTab:Toggle("Auto Oil", "bosses.autoOil")
+bossTab:Section("Major Bosses")
+bossTab:Toggle("Kill Tunnel Bear", "bosses.killTunnelBear")
+bossTab:Toggle("Kill King Beetle", "bosses.killKingBeetle")
+bossTab:Toggle("Auto King Amulet", "bosses.autoKingAmulet")
+bossTab:Toggle("Keep King Amulet", "bosses.keepKingAmulet")
+bossTab:Toggle("Kill Stump Snail", "bosses.killSnail")
+bossTab:Toggle("Auto Snail Amulet", "bosses.autoSnailAmulet")
+bossTab:Toggle("Keep Snail Amulet", "bosses.keepSnailAmulet")
+bossTab:Toggle("Kill Commando Chick", "bosses.killCommando")
+bossTab:Dropdown("Commando Method", "bosses.commandoMethod", Options.commandoMethod)
+bossTab:Section("Coconut Crab & Mondo")
+bossTab:Toggle("Kill Coconut Crab", "bosses.killCoconutCrab")
+bossTab:Dropdown("Crab Method", "bosses.crabMethod", Options.crabMethod)
+bossTab:Toggle("Kill Mondo Chick", "bosses.killMondo")
+bossTab:Toggle("Collect Mondo Loot", "bosses.collectMondoLoot")
+bossTab:Slider("Mondo Timeout (s)", "bosses.mondoTimeout", 30, 300)
+bossTab:Section("Vicious / Windy / Ant / Stick Bug")
+bossTab:Toggle("Kill Vicious Bee", "bosses.killVicious")
+bossTab:Toggle("Gifted Vicious Only", "bosses.giftedViciousOnly")
+bossTab:Slider("Vicious Min Lv", "bosses.viciousMinLevel", 1, 20)
+bossTab:Slider("Vicious Max Lv", "bosses.viciousMaxLevel", 1, 20)
+bossTab:Toggle("Kill Windy Bee", "bosses.killWindy")
+bossTab:Slider("Windy Min Lv", "bosses.windyMinLevel", 1, 25)
+bossTab:Slider("Windy Max Lv", "bosses.windyMaxLevel", 1, 25)
+bossTab:Toggle("Donate Cloud Vial", "bosses.donateCloudVial")
+bossTab:Toggle("Kill Ant Challenge", "bosses.killAnt")
+bossTab:Toggle("Auto Buy Ant Pass", "bosses.autoBuyAntPass")
+bossTab:Toggle("Auto Ant Amulet", "bosses.autoAntAmulet")
+bossTab:Toggle("Keep Ant Amulet", "bosses.keepAntAmulet")
+bossTab:Toggle("Auto Stick Bug", "bosses.autoStickBug")
+bossTab:Toggle("Stick Bug Fly", "bosses.stickBugFly")
+bossTab:Toggle("Destroy Totem", "bosses.destroyTotem")
+bossTab:Toggle("Collect Stick Loot", "bosses.collectStickLoot")
+bossTab:Toggle("Auto Summon Stick Bug", "bosses.autoSummonStick")
+bossTab:Toggle("Stick Use Tickets", "bosses.stickUseTickets")
+bossTab:Toggle("Auto Stick Amulet", "bosses.autoStickAmulet")
+bossTab:Toggle("Keep Stick Amulet", "bosses.keepStickAmulet")
 
 local plantersTab = addTab("Planters")
-plantersTab:Section("Planters")
 plantersTab:Toggle("Enable Planters", "planters.enabled")
+plantersTab:Dropdown("Method", "planters.method", Options.planterMethod)
+plantersTab:Dropdown("Hive Color Preset", "planters.hiveColor", Options.hiveColor)
+plantersTab:Toggle("Harvest By %", "planters.harvestByPercent")
 plantersTab:Slider("Harvest At (%)", "planters.harvestAt", 10, 100)
+plantersTab:Toggle("Harvest By Time", "planters.harvestByTime")
+plantersTab:Slider("Harvest Hours", "planters.harvestHours", 1, 12)
+plantersTab:Toggle("Farm In Planter Field", "planters.farmInField")
+plantersTab:Slider("Min Nectar Hours", "planters.minNectarHours", 1, 24)
+plantersTab:Section("Nectar Condenser")
+plantersTab:Toggle("Auto Condense Nectar", "planters.autoCondenseNectar")
+plantersTab:Dropdown("Condense Nectar", "planters.condenseType", Options.nectarType)
+
+local toysTab = addTab("Toys")
+toysTab:Section("Boosters & Interrupt")
+toysTab:Toggle("Auto Toys", "toys.enabled")
+toysTab:Toggle("Allow Interrupt Farm", "toys.allowInterrupt")
+toysTab:Toggle("Auto Booster", "toys.autoBooster")
+toysTab:Toggle("Rewind Booster Field", "toys.rewindBooster")
+toysTab:Toggle("Mountain Booster", "toys.boosters.Mountain")
+toysTab:Toggle("Blue Booster", "toys.boosters.Blue")
+toysTab:Toggle("Red Booster", "toys.boosters.Red")
+toysTab:Toggle("Field Dice", "toys.boosters.FieldDice")
+toysTab:Toggle("Loaded Dice", "toys.boosters.LoadedDice")
+toysTab:Toggle("Glitter", "toys.boosters.Glitter")
+toysTab:Slider("Min Field Boosts", "toys.minFieldBoosts", 0, 4)
+toysTab:Slider("Want Field Boosts", "toys.wantFieldBoosts", 1, 4)
+toysTab:Section("Dispensers")
+toysTab:Toggle("Glue Dispenser", "toys.dispensers.Glue")
+toysTab:Toggle("Ant Pass Dispenser", "toys.dispensers.AntPass")
+toysTab:Toggle("Coconut Dispenser", "toys.dispensers.Coconut")
+toysTab:Toggle("Blueberry Dispenser", "toys.dispensers.Blueberry")
+toysTab:Toggle("Strawberry Dispenser", "toys.dispensers.Strawberry")
+toysTab:Toggle("Honey Dispenser", "toys.dispensers.Honey")
+toysTab:Toggle("Treat Dispenser", "toys.dispensers.Treat")
+toysTab:Section("Memory Match")
+toysTab:Toggle("Memory Match", "toys.memoryMatch.normal")
+toysTab:Toggle("Mega Memory Match", "toys.memoryMatch.mega")
+toysTab:Toggle("Night Memory Match", "toys.memoryMatch.night")
+toysTab:Toggle("Extreme Memory Match", "toys.memoryMatch.extreme")
+toysTab:Section("Wind Shrine")
+toysTab:Toggle("Auto Wind Shrine", "toys.windShrine.enabled")
+toysTab:Slider("Donate Amount", "toys.windShrine.amount", 1, 50)
+toysTab:Button("Check Favor (Warn)", function() Hooks.checkFavor() end)
+toysTab:Section("Materials")
+toysTab:Toggle("Auto Use Materials", "toys.materials.enabled")
+toysTab:Toggle("Gumdrops", "toys.materials.gumdrops")
+toysTab:Slider("Gumdrop Interval (s)", "toys.materials.gumdropInterval", 5, 120)
+toysTab:Toggle("Stinger", "toys.materials.stinger")
+toysTab:Toggle("Enzyme", "toys.materials.enzyme")
+toysTab:Toggle("Glue", "toys.materials.glue")
+toysTab:Toggle("Oil", "toys.materials.oil")
+toysTab:Toggle("Snowball", "toys.materials.snowball")
+toysTab:Toggle("Blue Extract", "toys.materials.blueExtract")
+toysTab:Toggle("Red Extract", "toys.materials.redExtract")
+
+local stickersTab = addTab("Stickers")
+stickersTab:Toggle("Auto Sticker Stacker", "stickers.stackerEnabled")
+stickersTab:Dropdown("Stacker Mode", "stickers.stackerMode", Options.stackerMode)
+stickersTab:Toggle("Auto Delete Stickers", "stickers.autoDelete")
+stickersTab:Toggle("Auto Sticker Printer", "stickers.autoPrinter")
+stickersTab:Toggle("Collect Hive Stickers", "stickers.collectHiveStickers")
+
+local miscTab = addTab("Misc & Amulets")
+miscTab:Section("Misc Machines")
+miscTab:Toggle("Auto Honey Storm", "misc.autoHoneyStorm")
+miscTab:Toggle("Auto Wealth Clock", "misc.autoWealthClock")
+miscTab:Toggle("Auto Samovar", "misc.autoSamovar")
+miscTab:Toggle("Auto Meteor Shower", "misc.autoMeteor")
+miscTab:Section("Amulets")
+miscTab:Toggle("Auto Moon Amulet", "misc.autoMoonAmulet")
+miscTab:Toggle("Auto SSA", "misc.autoSSA")
+miscTab:Toggle("Roll Double Passive", "misc.rollDoublePassive")
+miscTab:Section("Beequips")
+miscTab:Toggle("Auto Buy Beequips", "beequips.autoBuy")
+miscTab:Toggle("Low Slot Buy", "beequips.lowSlot")
+miscTab:Toggle("Auto Delete Beequips", "beequips.autoDelete")
+miscTab:Toggle("Show Real Potential", "beequips.showRealPotential")
+
+local hiveRollTab = addTab("Hive Roll")
+hiveRollTab:Toggle("Auto Royal Jelly", "hiveRoll.autoRoyalJelly")
+hiveRollTab:Toggle("Stop On Any Gifted", "hiveRoll.stopOnAnyGifted")
+hiveRollTab:Toggle("Stop On Mythic", "hiveRoll.stopOnMythic")
+hiveRollTab:Toggle("Auto Gifted Basic Bee", "hiveRoll.autoGiftedBasic")
+hiveRollTab:Toggle("Auto Mutation", "hiveRoll.autoMutation")
+hiveRollTab:Toggle("Feed Bitterberry", "hiveRoll.feedBitterberry")
+hiveRollTab:Toggle("Mutation By Royal Jelly", "hiveRoll.mutationByRJ")
+hiveRollTab:Slider("Berry Batch", "hiveRoll.berryBatch", 1, 250)
+
+local puffTab = addTab("Puffshroom")
+puffTab:Toggle("Farm Puffshroom", "puffshroom.enabled")
+puffTab:Slider("Min Level", "puffshroom.minLevel", 1, 25)
+puffTab:Slider("Max Level", "puffshroom.maxLevel", 1, 25)
+puffTab:Toggle("Maintain 100x Blessing", "puffshroom.maintainBlessing")
 
 local varsTab = addTab("Vars")
-varsTab:Section("Movement")
 varsTab:Dropdown("Movement", "vars.movement", Options.movement)
 varsTab:Slider("Tween Speed", "vars.tweenspeed", 1, 20)
 varsTab:Slider("WalkSpeed", "vars.walkspeed", 16, 100)
 
 local progressTab = addTab("Progression")
-progressTab:Section("Auto Progression")
 progressTab:Toggle("Enable Progression", "progression.enabled")
 progressTab:Slider("Field Rotate (phút)", "autofarm.fieldInterval", 1, 60)
 progressLabel = progressTab:Label("Status: Idle")
 progressTab:Button("Reset Progress", function()
-	Progress.done = {}
-	Progress.fieldIndex = 0
-	Progress.lastRotate = 0
+	Progress.done, Progress.fieldIndex, Progress.lastRotate = {}, 0, 0
 	setStatus("Đã reset")
 end)
 
 local hiveTab = addTab("Hive")
-hiveTab:Section("Claim Hive")
 hiveTab:Toggle("Auto Claim Hive", "hive.autoclaim")
 hiveTab:Slider("Hive Slot", "hive.slot", 1, 6)
 hiveTab:Toggle("Try Other Slots", "hive.tryOtherSlots")
-hiveTab:Button("Claim Now", function()
-	Hooks.claimHive(Config.hive.slot)
+hiveTab:Button("Claim Now", function() Hooks.claimHive(Config.hive.slot) end)
+
+local combatTab = addTab("Combat")
+combatTab:Toggle("Auto Combat", "combat.enabled")
+combatTab:Slider("Combat Radius", "combat.radius", 10, 100)
+combatTab:Slider("Hunt Radius (Mob Quests)", "combat.huntRadius", 50, 300)
+combatTab:Slider("Stay Distance", "combat.stayDistance", 3, 20)
+combatTab:Slider("Max Fight Time (s)", "combat.maxFightTime", 5, 120)
+combatTab:Slider("Attack Interval (ms)", "combat.attackInterval", 50, 500)
+for _, name in ipairs(Options.mob) do combatTab:Toggle(name, "combat.targets." .. name) end
+
+local rbcTab = addTab("RBC")
+rbcTab:Section("Robo Bear Challenge")
+rbcTab:Toggle("Auto Robo Challenge", "rbc.enabled")
+rbcTab:Dropdown("RBC Preset", "rbc.preset", Options.hiveColor)
+rbcTab:Toggle("Buy Blue Drive", "rbc.drivesToBuy.Blue")
+rbcTab:Toggle("Buy Red Drive", "rbc.drivesToBuy.Red")
+rbcTab:Toggle("Buy White Drive", "rbc.drivesToBuy.White")
+rbcTab:Toggle("Buy Glitched Drive", "rbc.drivesToBuy.Glitched")
+rbcTab:Toggle("Use Blue Drive (Digital)", "rbc.drivesToUse.Blue")
+rbcTab:Toggle("Use Red Drive (Digital)", "rbc.drivesToUse.Red")
+rbcTab:Toggle("Use White Drive (Digital)", "rbc.drivesToUse.White")
+rbcTab:Toggle("Use Glitched Drive (Digital)", "rbc.drivesToUse.Glitched")
+rbcTab:Toggle("Quit After Round", "rbc.quitAfterRound")
+rbcTab:Slider("Max Round", "rbc.maxRound", 1, 25)
+rbcTab:Toggle("Disable After Round", "rbc.disableAfterRound")
+rbcTab:Toggle("Auto Buy Pass", "rbc.autoBuyPass")
+rbcTab:Slider("Pass Cooldown (min)", "rbc.passCooldown", 0, 120)
+rbcTab:Toggle("Maintain 10x Precision", "rbc.maintainPrecision")
+rbcTab:Slider("Precision Min Round", "rbc.precisionMinRound", 1, 25)
+rbcTab:Toggle("Reroll For Digital Bee", "rbc.rerollForDigital")
+rbcTab:Slider("Max Digital Rerolls", "rbc.maxDigitalRerolls", 1, 10)
+rbcTab:Toggle("Kill Cogmowers", "rbc.killCogmowers")
+rbcTab:Toggle("Chase Mobs", "rbc.chaseMobs")
+rbcTab:Toggle("Auto Use Materials (RBC)", "rbc.autoUseMaterials")
+rbcTab:Section("Quest & Upgrades")
+rbcTab:Dropdown("RBC Goo Method", "rbc.gooMethod", Options.gooMethod)
+rbcTab:Toggle("Auto Home Pay", "rbc.autoHomePay")
+rbcTab:Slider("Home Pay Min Lv", "rbc.homePayMinLv", 1, 10)
+rbcTab:Toggle("Choose High Cogs", "rbc.chooseHighCogs")
+rbcTab:Toggle("Reroll Wrong Color", "rbc.rerollWrongColor")
+rbcTab:Slider("Reroll Min Round", "rbc.rerollMinRound", 1, 25)
+rbcTab:Toggle("Auto Buy Upgrades", "rbc.autoBuyUpgrades")
+rbcTab:Toggle("Lock Upgrades", "rbc.lockUpgrades")
+rbcTab:Toggle("Reroll After Buy", "rbc.rerollAfterBuy")
+rbcTab:Slider("Max Upgrade Rerolls", "rbc.maxUpgradeRerolls", 1, 10)
+rbcTab:Section("Equip & Amulet")
+rbcTab:Toggle("Auto Equip Mask", "rbc.autoEquipMask")
+rbcTab:Toggle("Auto Equip Tool", "rbc.autoEquipTool")
+rbcTab:Slider("Equip Min Round", "rbc.equipMinRound", 1, 25)
+rbcTab:Toggle("Auto Cog Amulet", "rbc.autoCogAmulet")
+rbcTab:Toggle("Keep Cog Amulet", "rbc.keepCogAmulet")
+
+local webhookTab = addTab("Webhook")
+webhookTab:Toggle("Enable Webhook", "webhook.enabled")
+local webhookUrlBox = webhookTab:TextBox("Dán Discord Webhook URL vào đây")
+webhookTab:Button("Save Webhook URL", function() Config.webhook.url = webhookUrlBox.Text end)
+webhookTab:Slider("Send Interval (min)", "webhook.interval", 1, 60)
+webhookTab:Toggle("Send Honey", "webhook.sendHoney")
+webhookTab:Toggle("Send Planters", "webhook.sendPlanters")
+webhookTab:Toggle("Send Bosses", "webhook.sendBosses")
+webhookTab:Toggle("Send Drops", "webhook.sendDrops")
+
+local debugTab = addTab("Debug")
+debugTab:Section("Debug")
+debugTab:Toggle("Stop Everything", "debug.stopEverything", function(on) if on then cancelMotion() end end)
+debugTab:Toggle("Farm Multiple Fields", "debug.farmMultiple", function(on)
+	Config.autofarm.farmMultiple = on
+	refreshFieldUI()
 end)
+debugTab:Toggle("Anonymous Mode", "debug.anonymousMode")
+debugTab:Toggle("Mobile Toggle Button", "debug.mobileToggleButton")
+debugTab:Toggle("Show Console", "debug.showConsole")
+debugTab:Toggle("Auto Rejoin", "debug.autoRejoin")
+debugTab:Section("Anti-Lag")
+debugTab:Toggle("Hide Tokens", "antilag.hideTokens")
+debugTab:Toggle("Hide Bees", "antilag.hideBees")
+debugTab:Toggle("Hide Particles", "antilag.hideParticles")
+debugTab:Toggle("Hide Targets", "antilag.hideTargets")
+debugTab:Toggle("Hide Other Players", "antilag.hideOtherPlayers")
+debugTab:Toggle("Destroy Balloons", "antilag.destroyBalloons")
+debugTab:Toggle("Destroy Decor", "antilag.destroyDecor")
 
 local configTab = addTab("Config")
-configTab:Section("Import / Export (JSON)")
+configTab:Dropdown("Create/Preset Profile", "profiles.preset", Options.configPreset)
+configTab:Toggle("Auto Load For Username", "profiles.autoLoadForUser")
 local jsonBox = configTab:TextBox("Dán JSON config vào đây")
-configTab:Button("Export", function()
-	jsonBox.Text = HttpService:JSONEncode(Config)
-end)
+configTab:Button("Export", function() jsonBox.Text = HttpService:JSONEncode(Config) end)
 configTab:Button("Import", function()
 	local ok, data = pcall(HttpService.JSONDecode, HttpService, jsonBox.Text)
-	if not ok or type(data) ~= "table" then
-		jsonBox.Text = "JSON không hợp lệ"
-		return
-	end
-	for section, values in pairs(data) do
-		if type(values) == "table" and type(Config[section]) == "table" then
-			for key, value in pairs(values) do
-				if type(Config[section][key]) == type(value) then
-					Config[section][key] = value
-				end
-			end
-		end
-	end
-	jsonBox.Text = "Đã import. Mở lại tab để thấy giá trị mới."
+	if not ok or type(data) ~= "table" then jsonBox.Text = "JSON không hợp lệ"; return end
+	deepMerge(Config, data)
+	Config.autofarm.farmMultiple = Config.debug.farmMultiple or Config.autofarm.farmMultiple
+	for _, r in ipairs(Renderers) do r() end
+	refreshFieldUI()
+	jsonBox.Text = "Đã import và đồng bộ UI."
 end)
 
-selectTab(farmTab)
+selectTab(homeTab)
 
--- Ẩn/hiện bằng RightShift
 UserInputService.InputBegan:Connect(function(input, processed)
 	if not processed and input.KeyCode == Enum.KeyCode.RightShift then
 		main.Visible = not main.Visible
@@ -901,281 +1236,262 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 --------------------------------------------------------------------
--- Vòng lặp logic
+-- LOOPS (mọi loop đều tôn trọng stopEverything)
 --------------------------------------------------------------------
--- Convert pollen: instant hoặc đi về hive rồi đợi pollen về 0
+local FieldState = { last = os.clock(), index = 1, sig = nil }
+local Quest = { lastCheck = 0, field = nil, mobs = {}, feed = false }
+local SprinklerState = { field = nil, at = 0 }
+local Combat = { skip = {} }
+local GRID = 16
+local FlowerRouting = { grid = {}, builtAt = 0, builtField = nil }
+
+local SprinklerLayouts = {
+	["Silver Soakers"] = { { -1, -1 }, { 1, 1 } },
+	["Golden Gushers"] = { { -1, 1 }, { 1, 1 }, { 0, -1 } },
+	["Diamond Drenchers"] = { { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } },
+}
+
+local function sprinklerOffset(fieldPart)
+	local hx, hz = fieldPart.Size.X * 0.25, fieldPart.Size.Z * 0.25
+	local map = {
+		Center = Vector3.zero, Top = Vector3.new(0, 0, -hz), Bottom = Vector3.new(0, 0, hz),
+		Left = Vector3.new(-hx, 0, 0), Right = Vector3.new(hx, 0, 0),
+		["Top Left"] = Vector3.new(-hx, 0, -hz), ["Top Right"] = Vector3.new(hx, 0, -hz),
+		["Bottom Left"] = Vector3.new(-hx, 0, hz), ["Bottom Right"] = Vector3.new(hx, 0, hz),
+	}
+	return map[Config.autofarm.sprinklerpos] or Vector3.zero
+end
+
+local function sprinklerPoints(fieldPart)
+	local layout = SprinklerLayouts[Config.autofarm.sprinklerType]
+	local pts = {}
+	if layout then
+		local ox = math.min(12, math.max(fieldPart.Size.X / 2 - 3, 0))
+		local oz = math.min(12, math.max(fieldPart.Size.Z / 2 - 3, 0))
+		for _, o in ipairs(layout) do
+			table.insert(pts, fieldPart.Position + Vector3.new(o[1] * ox, 0, o[2] * oz))
+		end
+	else
+		table.insert(pts, fieldPart.Position + sprinklerOffset(fieldPart))
+	end
+	return pts
+end
+
+local function resolveActiveField()
+	local af = Config.autofarm
+	if Config.autoquest.enabled and Config.autoquest.pollen and Quest.field then return Quest.field end
+	if (af.farmMultiple or Config.debug.farmMultiple) and not Config.progression.enabled then
+		local list = {}
+		for _, n in ipairs({ af.field, af.field2, af.field3 }) do
+			if n and n ~= "None" and not table.find(list, n) then table.insert(list, n) end
+		end
+		local sig = table.concat(list, "|")
+		if FieldState.sig ~= sig then FieldState.sig, FieldState.index, FieldState.last = sig, 1, os.clock() end
+		if #list > 1 and os.clock() - FieldState.last >= math.max(af.fieldInterval, 1) * 60 then
+			FieldState.index = FieldState.index % #list + 1
+			FieldState.last = os.clock()
+		end
+		return list[FieldState.index] or af.field
+	end
+	return af.field
+end
+
+local function pickFlowerTarget(fieldPart, rootPos, fieldName)
+	local now = os.clock()
+	if FlowerRouting.builtField ~= fieldName or now - FlowerRouting.builtAt >= 1.5 then
+		local grid, c, h = {}, fieldPart.Position, fieldPart.Size / 2
+		for _, flower in ipairs(Hooks.getFlowers()) do
+			local p = flower:IsA("BasePart") and flower or flower:FindFirstChildWhichIsA("BasePart")
+			if p and math.abs(p.Position.X - c.X) <= h.X and math.abs(p.Position.Z - c.Z) <= h.Z then
+				local gx, gz = math.floor(p.Position.X / GRID), math.floor(p.Position.Z / GRID)
+				local key = gx .. ":" .. gz
+				grid[key] = grid[key] or { gx = gx, gz = gz, flowers = {} }
+				table.insert(grid[key].flowers, { pos = p.Position, alive = Hooks.flowerHasPollen(flower) })
+			end
+		end
+		FlowerRouting.grid, FlowerRouting.builtAt, FlowerRouting.builtField = grid, now, fieldName
+	end
+	local rad = Config.autofarm.flowerRadius
+	local reach = math.ceil(rad / GRID)
+	local bestScore, bestPos = math.huge, nil
+	for _, cell in pairs(FlowerRouting.grid) do
+		local cc = Vector3.new((cell.gx + 0.5) * GRID, fieldPart.Position.Y, (cell.gz + 0.5) * GRID)
+		local cnt = 0
+		for dx = -reach, reach do
+			for dz = -reach, reach do
+				local near = FlowerRouting.grid[(cell.gx + dx) .. ":" .. (cell.gz + dz)]
+				if near then
+					for _, f in ipairs(near.flowers) do
+						if f.alive and Vector3.new(f.pos.X - cc.X, 0, f.pos.Z - cc.Z).Magnitude <= rad then cnt += 1 end
+					end
+				end
+			end
+		end
+		if cnt > 0 then
+			local dist = Vector3.new(cc.X - rootPos.X, 0, cc.Z - rootPos.Z).Magnitude
+			local score = dist - cnt * 0.5
+			if score < bestScore then bestScore, bestPos = score, cc end
+		end
+	end
+	return bestPos
+end
+
+local function findMob(rootPos, radius)
+	local now = os.clock()
+	local best, bestDist = nil, radius
+	for _, mob in ipairs(Hooks.getMobs()) do
+		local n = Hooks.getMobName(mob)
+		if (Config.combat.targets[n] or Quest.mobs[n]) and (Combat.skip[mob] or 0) <= now and Hooks.isMobAlive(mob) then
+			local part = Hooks.getMobPart(mob)
+			if part then
+				local d = (part.Position - rootPos).Magnitude
+				if d <= bestDist then best, bestDist = mob, d end
+			end
+		end
+	end
+	return best
+end
+
+local function fightMob(mob)
+	local cfg, started = Config.combat, os.clock()
+	setStatus("Combat -> " .. Hooks.getMobName(mob))
+	while Hooks.isMobAlive(mob) do
+		if isStopped() or not Config.autofarm.enabled then return end
+		if os.clock() - started >= cfg.maxFightTime then Combat.skip[mob] = os.clock() + cfg.skipTime; return end
+		local root = getRoot()
+		local part = Hooks.getMobPart(mob)
+		if not root or not part then return end
+		local away = Vector3.new(root.Position.X - part.Position.X, 0, root.Position.Z - part.Position.Z)
+		local dir = away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, 1)
+		local goal = part.Position + dir * cfg.stayDistance + Vector3.new(0, 3, 0)
+		if (root.Position - goal).Magnitude > 4 then moveTo(goal) end
+		Hooks.attack(mob)
+		task.wait(math.max(cfg.attackInterval, 30) / 1000)
+	end
+end
+
 local function convertPollen()
 	local cfg = Config.convert
-	if cfg.waitBeforeConverting then
-		task.wait(cfg.timeToWait)
-	end
-
-	if cfg.instantConvert then
-		Hooks.instantConvert()
-		task.wait(1)
-		return
-	end
-
+	if cfg.waitBeforeConverting then task.wait(cfg.timeToWait) end
+	if isStopped() then return end
+	if cfg.instantConvert then Hooks.instantConvert(); task.wait(1); return end
 	local hive = Hooks.getHivePosition()
-	if hive then
-		moveTo(hive + Vector3.new(0, 3, 0))
-	end
+	if hive then moveTo(hive + Vector3.new(0, 3, 0)) end
+	if isStopped() then return end
 	Hooks.convert()
-
-	local started = os.clock()
-	while os.clock() - started < cfg.convertTimeout do
+	local t0 = os.clock()
+	while not isStopped() and os.clock() - t0 < cfg.convertTimeout do
 		local pollen = Hooks.getPollen()
 		if pollen <= 0 then break end
 		task.wait(0.5)
 	end
 end
 
--- Convert balloon: về hive và gọi hook balloon
-local function convertBalloonNow()
-	local hive = Hooks.getHivePosition()
-	if hive then
-		moveTo(hive + Vector3.new(0, 3, 0))
-	end
-	Hooks.convertBalloon()
-	task.wait(1)
-end
-
--- WalkSpeed
 task.spawn(function()
 	while task.wait(0.5) do
-		local _, humanoid = getRoot()
-		if humanoid and humanoid.WalkSpeed ~= Config.vars.walkspeed then
-			humanoid.WalkSpeed = Config.vars.walkspeed
-		end
+		if isStopped() then continue end
+		local _, hum = getRoot()
+		if hum and hum.WalkSpeed ~= Config.vars.walkspeed then hum.WalkSpeed = Config.vars.walkspeed end
 	end
 end)
 
--- Debug: in ra Output lý do autofarm đang không chạy (chỉ in khi lý do đổi)
 local lastReason
-local function why(reason)
-	if reason ~= lastReason then
-		lastReason = reason
-		print("[Autofarm] " .. reason)
-	end
-end
+local function why(r) if r ~= lastReason then lastReason = r; print("[Autofarm] " .. r) end end
 
--- Autofarm
 task.spawn(function()
 	while task.wait(0.2) do
-		if not Config.autofarm.enabled then why("Autofarm đang TẮT (bật toggle Enable Autofarm)") continue end
+		if isStopped() then why("Stop Everything đang BẬT"); continue end
+		if not Config.autofarm.enabled then why("Autofarm đang TẮT"); continue end
 		local root = getRoot()
-		if not root then why("Không thấy HumanoidRootPart") continue end
+		if not root then why("Không thấy HumanoidRootPart"); continue end
+		if not Hooks.hasHive() then why("Chưa có hive -> sửa Hooks.getHivePosition"); continue end
 
-		-- Phải có hive rồi mới farm (đợi Auto Claim Hive xong)
-		if not Hooks.hasHive() then
-			why("Chưa có hive: workspace.Hives." .. player.Name .. " không tồn tại -> sửa Hooks.getHivePosition")
-			continue
-		end
-
-		-- Convert khi đầy
 		if Config.convert.enabled then
-			local pollen, capacity = Hooks.getPollen()
-			if capacity > 0 and (pollen / capacity) * 100 >= Config.convert.convertAt then
-				convertPollen()
-				continue
+			local pollen, cap = Hooks.getPollen()
+			if cap > 0 and (pollen / cap) * 100 >= Config.convert.convertAt then
+				convertPollen(); continue
 			end
 		end
-
-		-- Convert balloon khi đủ %
 		if Config.convert.useBalloon and Hooks.getBalloonPercent() >= Config.convert.balloonAt then
-			convertBalloonNow()
+			local hive = Hooks.getHivePosition()
+			if hive then moveTo(hive + Vector3.new(0, 3, 0)) end
+			if not isStopped() then Hooks.convertBalloon() end
 			continue
 		end
 
-		-- Chỉ farm field nằm trong danh sách được chọn
-		local allowed = allowedList()
-		if #allowed == 0 then continue end
-		if not Config.autofarm.allowedFields[Config.autofarm.field] then
-			Config.autofarm.field = allowed[1]
-			FieldState.last = os.clock()
-		elseif Config.autofarm.rotateFields and not Config.progression.enabled and #allowed > 1
-			and os.clock() - FieldState.last >= math.max(Config.autofarm.fieldInterval, 1) * 60 then
-			local index = table.find(allowed, Config.autofarm.field) or 0
-			Config.autofarm.field = allowed[index % #allowed + 1]
-			FieldState.last = os.clock()
-		end
-
-		-- Đi đến field
-		local fieldPart = Hooks.getFieldPart(Config.autofarm.field)
-		if not fieldPart then
-			why("Không tìm thấy field '" .. Config.autofarm.field .. "' trong workspace.Fields -> sửa Hooks.getFieldPart")
-		else
-			why("Đang farm tại " .. Config.autofarm.field)
-		end
+		local activeField = resolveActiveField()
+		local fieldPart = Hooks.getFieldPart(activeField)
+		if not fieldPart then why("Thiếu field '" .. activeField .. "' trong workspace.Fields") else why("Farm tại " .. activeField) end
 		if fieldPart and (root.Position - fieldPart.Position).Magnitude > fieldPart.Size.X / 2 then
 			moveTo(fieldPart.Position + Vector3.new(0, 3, 0))
 		end
 
-		-- Auto sprinkler: đặt khi mới tới field hoặc khi hết thời gian
 		if Config.autofarm.autosprinkler and fieldPart then
-			local fieldChanged = SprinklerState.field ~= Config.autofarm.field
-			local expired = os.clock() - SprinklerState.at >= Config.autofarm.sprinklerDuration
-			if fieldChanged or expired then
-				local target = fieldPart.Position + sprinklerOffset(fieldPart)
-				moveTo(target + Vector3.new(0, 3, 0))
-				Hooks.placeSprinkler(target)
-				SprinklerState.field = Config.autofarm.field
-				SprinklerState.at = os.clock()
-				task.wait(0.5)
-			end
-		end
-
-		-- Flower Health Routing: đi tới điểm có nhiều hoa còn phấn nhất
-		if Config.autofarm.flowerRouting and fieldPart then
-			local target = pickFlowerTarget(fieldPart, root.Position)
-			if target then
-				FlowerRouting.target = target
-				local flat = Vector3.new(target.X - root.Position.X, 0, target.Z - root.Position.Z)
-				if flat.Magnitude > 6 then
-					moveTo(target + Vector3.new(0, 3, 0))
+			if SprinklerState.field ~= activeField or os.clock() - SprinklerState.at >= Config.autofarm.sprinklerDuration then
+				for _, pt in ipairs(sprinklerPoints(fieldPart)) do
+					if isStopped() or not Config.autofarm.enabled then break end
+					moveTo(pt + Vector3.new(0, 3, 0))
+					local _, hum = getRoot()
+					if Config.autofarm.sprinklerJump and hum then hum.Jump = true; task.wait(0.15) end
+					Hooks.placeSprinkler()
+					task.wait(0.5)
 				end
+				SprinklerState.field, SprinklerState.at = activeField, os.clock()
 			end
 		end
 
-		-- Thu thập token trong bán kính
+		local huntMobs = Config.autoquest.enabled and Config.autoquest.mobs
+		if Config.combat.enabled or huntMobs then
+			local mob = findMob(root.Position, huntMobs and Config.combat.huntRadius or Config.combat.radius)
+			if mob then fightMob(mob); continue end
+		end
+
+		if Config.autofarm.flowerRouting and fieldPart then
+			local target = pickFlowerTarget(fieldPart, root.Position, activeField)
+			if target and Vector3.new(target.X - root.Position.X, 0, target.Z - root.Position.Z).Magnitude > 6 then
+				moveTo(target + Vector3.new(0, 3, 0))
+			end
+		end
+
 		if Config.autofarm.collectTokens then
 			for _, item in ipairs(Hooks.getCollectibles()) do
-				if not Config.autofarm.enabled then break end
-				local part = item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart")
-				if part and (part.Position - root.Position).Magnitude <= Config.autofarm.tokenRadius then
-					moveTo(part.Position)
+				if isStopped() or not Config.autofarm.enabled then break end
+				if Config.autofarm.ignoreHoneyToken and string.find(string.lower(item.Name), "honey") then continue end
+				local p = item:IsA("BasePart") and item or item:FindFirstChildWhichIsA("BasePart")
+				if p and (p.Position - root.Position).Magnitude <= Config.autofarm.tokenRadius then
+					moveTo(p.Position)
 				end
 			end
 		end
-
 	end
 end)
 
--- Auto Dig: kích hoạt tool đang cầm, và/hoặc gọi remote của game bạn
 task.spawn(function()
 	while true do
 		task.wait(math.max(Config.autofarm.digInterval, 30) / 1000)
-		if not (Config.autofarm.enabled and Config.autofarm.autodig) then continue end
-		if not Hooks.hasHive() then continue end
-
+		if isStopped() or not (Config.autofarm.enabled and Config.autofarm.autodig) or not Hooks.hasHive() then continue end
 		local char = player.Character
 		if not char then continue end
-
-		-- Nếu chưa cầm tool thì equip tool đầu tiên trong Backpack
 		local tool = char:FindFirstChildOfClass("Tool")
 		if not tool then
-			local backpackTool = player.Backpack:FindFirstChildOfClass("Tool")
-			local _, humanoid = getRoot()
-			if backpackTool and humanoid then
-				humanoid:EquipTool(backpackTool)
-				tool = backpackTool
-			end
+			local bt = player.Backpack:FindFirstChildOfClass("Tool")
+			local _, hum = getRoot()
+			if bt and hum then hum:EquipTool(bt); tool = bt end
 		end
-
-		if tool then
-			tool:Activate()
-		end
+		if tool then tool:Activate() end
 		Hooks.collectAction()
 	end
 end)
 
--- Auto Progression: chạy route theo thứ tự ưu tiên
-task.spawn(function()
-	while task.wait(1) do
-		local cfg = Config.progression
-		if not cfg.enabled then continue end
-
-		local beeCount = Hooks.getBeeCount()
-		local route = cfg.route
-		local beeTarget = 0
-		local fields = {}
-
-		-- 1) Codes và Event Bee: mỗi mục chỉ thử một lần
-		for _, step in ipairs(route) do
-			if step.Type == "Codes" or step.Type == "Event Bee" then
-				if (step.Bees or 0) <= beeCount then
-					for _, entry in ipairs(asList(step.Data)) do
-						local key = step.Type .. ":" .. tostring(entry)
-						if not Progress.done[key] then
-							Progress.done[key] = true
-							setStatus(step.Type .. " -> " .. tostring(entry))
-							if step.Type == "Codes" then
-								Hooks.redeemCode(entry)
-							else
-								Hooks.claimEventBee(entry)
-							end
-							task.wait(0.5)
-						end
-					end
-				end
-			elseif step.Type == "Field" then
-				for _, f in ipairs(asList(step.Data)) do
-					-- Chỉ xoay qua field mà bạn đã cho phép ở tab Fields
-					if Config.autofarm.allowedFields[f] then
-						table.insert(fields, f)
-					end
-				end
-			elseif step.Type == "Bees" then
-				beeTarget = tonumber(step.Data) or 0
-			end
-		end
-
-		-- 2) Mua đồ theo thứ tự: chỉ mua món chưa có đầu tiên
-		local nextItem, craft
-		for _, step in ipairs(route) do
-			if step.Type == "Purchase" then
-				for _, item in ipairs(asList(step.Data)) do
-					if not Hooks.hasItem(item) then
-						nextItem, craft = item, step.Craft
-						break
-					end
-				end
-				if nextItem then break end
-			end
-		end
-
-		if nextItem then
-			if not Hooks.purchase(nextItem) and craft then
-				Hooks.craft(nextItem)
-			end
-		end
-
-		-- 3) Xoay field theo thời gian rồi bật autofarm
-		if #fields > 0 then
-			local rotateEvery = math.max(Config.autofarm.fieldInterval, 1) * 60
-			if Progress.fieldIndex == 0 or os.clock() - Progress.lastRotate >= rotateEvery then
-				Progress.fieldIndex = Progress.fieldIndex % #fields + 1
-				Progress.lastRotate = os.clock()
-				Config.autofarm.field = fields[Progress.fieldIndex]
-			end
-		end
-		Config.autofarm.enabled = true
-
-		-- 4) Hoàn thành khi mua hết đồ và đủ ong
-		if not nextItem and beeCount >= beeTarget then
-			cfg.enabled = false
-			setStatus("Hoàn thành route")
-		else
-			setStatus(string.format("Ong %d/%d | Tiếp theo: %s | Field: %s",
-				beeCount, beeTarget, nextItem or "xong đồ", Config.autofarm.field))
-		end
-	end
-end)
-
--- Auto Claim Hive: chạy khi chưa có hive, thử slot ưu tiên rồi tới các slot khác
 task.spawn(function()
 	while task.wait(2) do
-		if not Config.hive.autoclaim then continue end
-		if Hooks.hasHive() then continue end
-
+		if isStopped() or not Config.hive.autoclaim or Hooks.hasHive() then continue end
 		local slots = { Config.hive.slot }
 		if Config.hive.tryOtherSlots then
-			for i = 1, 6 do
-				if i ~= Config.hive.slot then table.insert(slots, i) end
-			end
+			for i = 1, 6 do if i ~= Config.hive.slot then table.insert(slots, i) end end
 		end
-
 		for _, slot in ipairs(slots) do
+			if isStopped() then break end
 			Hooks.claimHive(slot)
 			task.wait(0.7)
 			if Hooks.hasHive() then break end
@@ -1183,4 +1499,99 @@ task.spawn(function()
 	end
 end)
 
-print("[AtlasStyleUI] Loaded. Nhấn RightShift để ẩn/hiện.")
+task.spawn(function()
+	while task.wait(1) do
+		if homeStatsLabel then
+			local up = math.floor(os.clock() - Config.home.startedAt)
+			local hr = up > 0 and math.floor((Config.home.sessionHoney / up) * 3600) or 0
+			homeStatsLabel.Text = string.format("Uptime: %ds | Session Honey: %d | Honey/hr: %d", up, Config.home.sessionHoney, hr)
+		end
+		if isStopped() then continue end
+		for _, refresh in ipairs(Refreshers) do refresh() end
+	end
+end)
+
+task.spawn(function()
+	while task.wait(2) do
+		if isStopped() then continue end
+		local b = Config.bosses
+		if b.waitForBabyLove and not Hooks.hasBabyLove() then continue end
+		if b.autoDemonMask and (b.killTunnelBear or b.killKingBeetle or b.killCommando or b.killAnt) then
+			Hooks.equipMask("Demon Mask")
+		end
+		if b.autoStinger and (b.killVicious or b.killCoconutCrab or b.killStickBug) then
+			Hooks.useActiveItem("Stinger")
+		end
+		if b.autoSaw and (b.killCoconutCrab or b.killStickBug) then
+			Hooks.useActiveItem("Star Saw")
+		end
+		if b.autoOil and (b.killCoconutCrab or b.killMondo) then
+			Hooks.useActiveItem("Oil")
+		end
+		if b.donateCloudVial and b.killWindy then Hooks.donateCloudVial() end
+		if b.autoBuyAntPass and b.killAnt then Hooks.buyAntPass() end
+		if b.autoSummonStick then Hooks.summonStickBug(b.stickUseTickets) end
+		if Config.questModes.autoFeedBees then Hooks.feedBees() end
+		if Config.questModes.autoLevelBees then Hooks.feedBeesLevel() end
+		if Config.questModes.autoRoyalJelly then Hooks.useRoyalJelly() end
+	end
+end)
+
+task.spawn(function()
+	local lastGum = 0
+	while task.wait(3) do
+		if isStopped() then continue end
+		local t, m, st = Config.toys, Config.misc, Config.stickers
+		if t.enabled then
+			if t.autoBooster then
+				for k, on in pairs(t.boosters) do if on then Hooks.useBooster(k) end end
+			end
+			for k, on in pairs(t.dispensers) do if on then Hooks.claimDispenser(k) end end
+			for k, on in pairs(t.memoryMatch) do if on then Hooks.playMemoryMatch(k) end end
+			if t.windShrine.enabled then Hooks.donateWindShrine(t.windShrine.itemName, t.windShrine.amount) end
+			if t.materials.enabled then
+				if t.materials.gumdrops and os.clock() - lastGum >= math.max(t.materials.gumdropInterval, 5) then
+					lastGum = os.clock(); Hooks.useMaterial("Gumdrops")
+				end
+				for _, pair in ipairs({
+					{ "stinger", "Stinger" }, { "enzyme", "Enzyme" }, { "glue", "Glue" },
+					{ "oil", "Oil" }, { "snowball", "Snowball" }, { "blueExtract", "Blue Extract" }, { "redExtract", "Red Extract" },
+				}) do
+					if t.materials[pair[1]] then Hooks.useMaterial(pair[2]) end
+				end
+			end
+		end
+		if st.stackerEnabled then Hooks.stackSticker(st.stackerMode) end
+		if st.autoDelete then Hooks.deleteStickers() end
+		if st.autoPrinter then Hooks.printSticker(st.printerEgg) end
+		if st.collectHiveStickers then Hooks.collectHiveStickers() end
+		if m.autoHoneyStorm then Hooks.triggerMisc("HoneyStorm") end
+		if m.autoWealthClock then Hooks.triggerMisc("WealthClock") end
+		if m.autoSamovar then Hooks.triggerMisc("Samovar") end
+		if m.autoMeteor then Hooks.triggerMisc("Meteor") end
+		if m.autoMoonAmulet then Hooks.rollAmulet("Moon", false) end
+		if m.autoSSA then Hooks.rollAmulet("SSA", m.rollDoublePassive) end
+		if Config.beequips.autoBuy then Hooks.manageBeequips("buy") end
+		if Config.beequips.autoDelete then Hooks.manageBeequips("delete") end
+		if Config.hiveRoll.autoRoyalJelly then Hooks.rollHive("rj") end
+		if Config.hiveRoll.autoGiftedBasic then Hooks.rollHive("gifted_basic") end
+		if Config.hiveRoll.autoMutation then Hooks.rollHive("mutation") end
+		if Config.planters.autoCondenseNectar then Hooks.condenseNectar(Config.planters.condenseType) end
+	end
+end)
+
+task.spawn(function()
+	local lastWebhook = 0
+	while task.wait(5) do
+		if isStopped() then continue end
+		if Config.rbc.enabled then Hooks.runRBC("tick") end
+		if Config.webhook.enabled and Config.webhook.url ~= "" then
+			if os.clock() - lastWebhook >= math.max(Config.webhook.interval, 1) * 60 then
+				lastWebhook = os.clock()
+				Hooks.sendWebhook(Config.webhook.url, { honey = Config.home.sessionHoney })
+			end
+		end
+	end
+end)
+
+print("[AtlasStyleUI] Loaded.")
