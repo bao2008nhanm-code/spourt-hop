@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 120S TTL)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 120S TTL + PUBLIC SCAN)
 --==================================================
 
 -- CẤU HÌNH
@@ -8,6 +8,7 @@ local AUTO_NEXT = false
 local HOP_AFTER_POP = true
 local USE_FRIENDS = true
 local SERVER_COOLDOWN = 120 -- giây: server đã join thì 120s sau mới được join lại
+local SERVER_CACHE_TTL = 15 -- giây: cache danh sách server công khai
 local AUTO_RUN_ON_HOP = true
 local EXTRA = {}
 
@@ -48,6 +49,7 @@ local TREAT_TOKEN_IDS = {
 
 -- SERVICES
 local TS = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
 local me = game:GetService("Players").LocalPlayer
 local rs = game:GetService("ReplicatedStorage")
 local input = game:GetService("UserInputService")
@@ -677,7 +679,7 @@ local function queueScriptOnHop()
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 120S + HOP SAU KHI SPROUT VỠ)
+-- AUTO HOP (COOLDOWN 120S + PUBLIC SCAN + HOP SAU KHI SPROUT VỠ)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
@@ -817,6 +819,65 @@ local function usable(id)
     return kl
 end
 
+local function getRequester()
+    if type(request) == "function" then return request end
+    if http and type(http.request) == "function" then return http.request end
+    if syn and type(syn.request) == "function" then return syn.request end
+    if fluxus and type(fluxus.request) == "function" then return fluxus.request end
+    return nil
+end
+
+local serverCache, serverCacheAt = {}, 0
+
+local function fetchPublicServers()
+    if os.clock() - serverCacheAt < SERVER_CACHE_TTL and #serverCache > 0 then
+        return serverCache
+    end
+    local req = getRequester()
+    if not req then
+        return {}
+    end
+
+    local collected = {}
+    local cursor = ""
+    for _ = 1, 3 do
+        local url = string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
+            game.PlaceId,
+            cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+        )
+        local ok, res = pcall(function()
+            return req({ Url = url, Method = "GET" })
+        end)
+        if not ok or not res or type(res.Body) ~= "string" then
+            break
+        end
+        local decodedOk, data = pcall(function()
+            return HttpService:JSONDecode(res.Body)
+        end)
+        if not decodedOk or type(data) ~= "table" or type(data.data) ~= "table" then
+            break
+        end
+        for _, srv in ipairs(data.data) do
+            if type(srv) == "table" and type(srv.id) == "string" then
+                local playing = tonumber(srv.playing) or 0
+                local maxPlayers = tonumber(srv.maxPlayers) or 0
+                if maxPlayers == 0 or playing < maxPlayers then
+                    table.insert(collected, srv.id)
+                end
+            end
+        end
+        cursor = type(data.nextPageCursor) == "string" and data.nextPageCursor or ""
+        if cursor == "" then
+            break
+        end
+    end
+
+    serverCache = collected
+    serverCacheAt = os.clock()
+    return serverCache
+end
+
 local candidates,refreshAt = {},0
 
 local function choose()
@@ -838,19 +899,14 @@ local function choose()
             end
         end
     end
-    return nil
-end
 
-local function buildTeleportOptions(serverId)
-    local opts = Instance.new("TeleportOptions")
-    if serverId then
-        opts.ServerInstanceId = serverId
+    local apiServers = fetchPublicServers()
+    for _,id in ipairs(apiServers) do
+        local dest = usable(id)
+        if dest then return dest end
     end
-    opts:SetTeleportData({
-        visited = visited,
-        fromHop = true,
-    })
-    return opts
+
+    return nil
 end
 
 local function tryHop(now)
@@ -902,12 +958,13 @@ local function tryHop(now)
     label("Đang chuyển…")
 
     local sent,err = pcall(function()
-        local opts = buildTeleportOptions(dest)
-        TS:TeleportAsync(game.PlaceId, { me }, opts)
+        TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
     end)
     if not sent then
         sent,err = pcall(function()
-            TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
+            local opts = Instance.new("TeleportOptions")
+            opts.ServerInstanceId = dest
+            TS:TeleportAsync(game.PlaceId, { me }, opts)
         end)
     end
     if not sent and target==dest then failHop(err) end
