@@ -1,15 +1,15 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 120S TTL + 20P SCAN + 773 GUARD)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 300S TTL + 30P SCAN + 773 GUARD)
 --==================================================
 
 -- CẤU HÌNH
 local AUTO_START = true
 local AUTO_NEXT = false
 local HOP_AFTER_POP = true
-local USE_FRIENDS = true
-local SERVER_COOLDOWN = 120 -- giây: server đã join thì 120s sau mới được join lại
+local USE_FRIENDS = false   -- đặt false để tránh lặp server bạn bè; true thì chỉ làm fallback
+local SERVER_COOLDOWN = 300 -- giây: server đã join thì 300s sau mới được join lại
 local SERVER_CACHE_TTL = 45 -- giây: cache danh sách server công khai
-local SERVER_PAGES = 20     -- số trang tối đa khi quét public servers
+local SERVER_PAGES = 30     -- số trang tối đa khi quét public servers
 local AUTO_RUN_ON_HOP = true
 local EXTRA = {}
 
@@ -682,7 +682,7 @@ local function queueScriptOnHop()
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 120S + 20P SCAN + 773 GUARD)
+-- AUTO HOP (COOLDOWN 300S + 30P SCAN + SHUFFLE + 773 GUARD)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
@@ -892,7 +892,8 @@ local function fetchPublicServers()
             if type(srv) == "table" and type(srv.id) == "string" then
                 local playing = tonumber(srv.playing) or 0
                 local maxPlayers = tonumber(srv.maxPlayers) or 0
-                if maxPlayers == 0 or playing < maxPlayers then
+                local okCount = (maxPlayers == 0) or (playing >= 3 and playing < maxPlayers)
+                if okCount then
                     table.insert(collected, srv.id)
                 end
             end
@@ -911,9 +912,30 @@ local function fetchPublicServers()
     return serverCache
 end
 
+local function shuffleList(list)
+    local copy = table.create(#list)
+    for i, v in ipairs(list) do
+        copy[i] = v
+    end
+    for i = #copy, 2, -1 do
+        local j = math.random(1, i)
+        copy[i], copy[j] = copy[j], copy[i]
+    end
+    return copy
+end
+
 local candidates,refreshAt = {},0
 
 local function choose()
+    local apiServers = fetchPublicServers()
+    if #apiServers > 0 then
+        local pool = shuffleList(apiServers)
+        for _,id in ipairs(pool) do
+            local dest = usable(id)
+            if dest then return dest end
+        end
+    end
+
     for _,id in ipairs(EXTRA) do
         local dest = usable(id)
         if dest then return dest end
@@ -931,12 +953,6 @@ local function choose()
                 if dest then return dest end
             end
         end
-    end
-
-    local apiServers = fetchPublicServers()
-    for _,id in ipairs(apiServers) do
-        local dest = usable(id)
-        if dest then return dest end
     end
 
     return nil
