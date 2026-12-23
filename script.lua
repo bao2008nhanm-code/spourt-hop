@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN)
 --==================================================
 
 -- CẤU HÌNH
@@ -7,7 +7,10 @@ local AUTO_START = true
 local AUTO_NEXT = false
 local USE_FRIENDS = true
 local RESET_SEEN_ON_EMPTY = true
+local AUTO_RUN_ON_HOP = true
 local EXTRA = {}
+
+local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
 
 local SKIP_HONEY_TOKEN = true
 local SKIP_TREAT = true
@@ -601,7 +604,58 @@ local function scan()
 end
 
 --==================================================
--- AUTO HOP (ĐÃ FIX "CHƯA CÓ ĐÍCH")
+-- AUTO RUN ON TELEPORT (QUEUE ON TELEPORT)
+--==================================================
+local queuedForTeleport = false
+
+local function getQueueTeleport()
+    if type(queue_on_teleport) == "function" then
+        return queue_on_teleport
+    end
+    if type(queueonteleport) == "function" then
+        return queueonteleport
+    end
+    if syn and type(syn.queue_on_teleport) == "function" then
+        return syn.queue_on_teleport
+    end
+    if fluxus and type(fluxus.queue_on_teleport) == "function" then
+        return fluxus.queue_on_teleport
+    end
+    return nil
+end
+
+local function queueScriptOnHop()
+    if not AUTO_RUN_ON_HOP or queuedForTeleport then
+        return false
+    end
+    local q = getQueueTeleport()
+    if not q then
+        warn("[AutoSprout] Executor không hỗ trợ queue_on_teleport")
+        return false
+    end
+
+    local payload = string.format([[
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        task.wait(1)
+        local ok, err = pcall(function()
+            loadstring(game:HttpGet(%q .. "?t=" .. tostring(os.clock())))()
+        end)
+        if not ok then
+            warn("[AutoSprout] Auto-run lỗi:", err)
+        end
+    ]], SCRIPT_URL)
+
+    local ok, err = pcall(q, payload)
+    if ok then
+        queuedForTeleport = true
+        return true
+    end
+    warn("[AutoSprout] Queue teleport lỗi:", err)
+    return false
+end
+
+--==================================================
+-- AUTO HOP (ĐÃ FIX "CHƯA CÓ ĐÍCH" + AUTO RUN)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
@@ -658,6 +712,7 @@ local function failHop(msg,result)
     local full = target and isFull(result,msg)
     if target then failed[target] = now+(full and FULL_SKIP or 90) end
     target,waiting = nil,0
+    queuedForTeleport = false
     retry = now+(full and FULL_WAIT or 5)
     label(full and "Đầy • Đổi server" or "Hop lỗi • 5s")
     if not full then warn("[Hop]",result,msg) end
@@ -670,8 +725,10 @@ if bus then
             if map and #map.items>0 then foundSprout() end
         elseif kind=="leaving" then
             waiting = os.clock()+40
+            queueScriptOnHop()
         elseif kind=="result" then
             waiting,retry = 0,os.clock()+(b or HOP_COOLDOWN)
+            queuedForTeleport = false
             local status = { none="Chưa có đích", failed="Thử server khác", cooldown="Đang chờ", full="Đầy • Đổi server" }
             if enabled then label(status[a] or tostring(a)) end
         end
@@ -715,7 +772,6 @@ local function choose()
         end
     end
 
-    -- Nếu hết đích khả dụng, reset lịch sử đã thăm để xoay vòng lại
     if RESET_SEEN_ON_EMPTY then
         seen = { [here] = true }
         saveSeen()
@@ -749,6 +805,7 @@ local function tryHop(now)
         if not serverEmpty then label("Chờ Server V2"); return end
         waiting = now+45
         label("Tìm server…")
+        queueScriptOnHop()
         bus:FireServer("empty")
         return
     end
@@ -764,7 +821,7 @@ local function tryHop(now)
     if not ok then return failHop(dest) end
 
     if not dest then
-        -- Fallback: nếu không có friend/EXTRA server, thử Teleport về PlaceId mặc định
+        queueScriptOnHop()
         local fallbackOk = pcall(function()
             target = "__PLACE__"
             waiting = os.clock()+20
@@ -773,6 +830,7 @@ local function tryHop(now)
         end)
         if not fallbackOk then
             target,waiting = nil,0
+            queuedForTeleport = false
             retry = os.clock()+HOP_COOLDOWN
             label("Đổi sau "..HOP_COOLDOWN.."s")
         end
@@ -786,6 +844,7 @@ local function tryHop(now)
     target,waiting = dest,os.clock()+40
     seen[dest] = true
     saveSeen()
+    queueScriptOnHop()
     label("Đang chuyển…")
 
     local sent,err = pcall(function()
