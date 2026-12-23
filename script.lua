@@ -1,12 +1,13 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 120S TTL)
 --==================================================
 
 -- CẤU HÌNH
 local AUTO_START = true
 local AUTO_NEXT = false
+local HOP_AFTER_POP = true
 local USE_FRIENDS = true
-local RESET_SEEN_ON_EMPTY = true
+local SERVER_COOLDOWN = 120 -- giây: server đã join thì 120s sau mới được join lại
 local AUTO_RUN_ON_HOP = true
 local EXTRA = {}
 
@@ -676,26 +677,68 @@ local function queueScriptOnHop()
 end
 
 --==================================================
--- AUTO HOP (ĐÃ FIX "CHƯA CÓ ĐÍCH" + AUTO RUN)
+-- AUTO HOP (COOLDOWN 120S + HOP SAU KHI SPROUT VỠ)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
 local here = game.JobId:lower()
-local seen,failed,ready = {},{},true
-local hopKey = "SproutVisited_"..tostring(game.PlaceId)
+local failed,ready = {},true
+local visited = {} -- [jobIdLower] = expireTimestamp (os.time())
 
-local function saveSeen()
-    if not bus and here~="" then
-        pcall(function() TS:SetTeleportSetting(hopKey,seen) end)
-    end
+local function getStore()
+    local g = (type(getgenv) == "function" and getgenv()) or _G
+    g.__AutoSproutVisited = g.__AutoSproutVisited or {}
+    return g.__AutoSproutVisited
 end
 
-if not bus then
-    ready = here~="" and pcall(function()
-        seen = TS:GetTeleportSetting(hopKey) or {}
-        seen[here] = true
-        TS:SetTeleportSetting(hopKey,seen)
+local function loadVisited()
+    local now = os.time()
+    local mem = getStore()
+    local merged = {}
+
+    for k, exp in pairs(mem) do
+        if type(exp) == "number" and exp > now then
+            merged[tostring(k):lower()] = exp
+        end
+    end
+
+    local ok, data = pcall(function()
+        return me:GetJoinData()
     end)
+    local td = ok and data and data.TeleportData
+    if type(td) == "table" and type(td.visited) == "table" then
+        for k, exp in pairs(td.visited) do
+            if type(exp) == "number" and exp > now then
+                local kl = tostring(k):lower()
+                if (merged[kl] or 0) < exp then
+                    merged[kl] = exp
+                end
+            end
+        end
+    end
+
+    if here ~= "" then
+        merged[here] = now + SERVER_COOLDOWN
+    end
+
+    visited = merged
+    local g = getStore()
+    for k in pairs(g) do g[k] = nil end
+    for k, exp in pairs(merged) do g[k] = exp end
+end
+
+local function markVisited(id, ttl)
+    if type(id) ~= "string" or id == "" then return end
+    local kl = id:lower()
+    local exp = os.time() + (ttl or SERVER_COOLDOWN)
+    visited[kl] = exp
+    local g = getStore()
+    g[kl] = exp
+end
+
+ready = here ~= ""
+if ready then
+    loadVisited()
 end
 
 local enabled = ready
@@ -703,7 +746,7 @@ local function label(str)
     hopBtn.Text = str
     hopBtn.TextColor3 = enabled and mint or muted
 end
-label(ready and "Tìm Sprout" or "Thiếu ID / lịch sử")
+label(ready and "Tìm Sprout" or "Thiếu JobId")
 
 hopBtn.Activated:Connect(function()
     if not ready or waiting>0 then return end
@@ -746,6 +789,7 @@ if bus then
             if map and #map.items>0 then foundSprout() end
         elseif kind=="leaving" then
             waiting = os.clock()+40
+            markVisited(here, SERVER_COOLDOWN)
             queueScriptOnHop()
         elseif kind=="result" then
             waiting,retry = 0,os.clock()+(b or HOP_COOLDOWN)
@@ -765,10 +809,12 @@ end
 
 local function usable(id)
     if type(id)~="string" or id=="" then return end
-    id = id:lower()
-    if id~=here and not seen[id] and (failed[id] or 0)<=os.clock() then
-        return id
-    end
+    local kl = id:lower()
+    if kl == here then return end
+    local exp = visited[kl]
+    if exp and exp > os.time() then return end
+    if (failed[kl] or 0) > os.clock() then return end
+    return kl
 end
 
 local candidates,refreshAt = {},0
@@ -792,22 +838,19 @@ local function choose()
             end
         end
     end
-
-    if RESET_SEEN_ON_EMPTY then
-        seen = { [here] = true }
-        saveSeen()
-        for _,id in ipairs(EXTRA) do
-            local dest = usable(id)
-            if dest then return dest end
-        end
-        for _,row in ipairs(candidates) do
-            if tonumber(row.PlaceId)==game.PlaceId then
-                local dest = usable(row.GameId)
-                if dest then return dest end
-            end
-        end
-    end
     return nil
+end
+
+local function buildTeleportOptions(serverId)
+    local opts = Instance.new("TeleportOptions")
+    if serverId then
+        opts.ServerInstanceId = serverId
+    end
+    opts:SetTeleportData({
+        visited = visited,
+        fromHop = true,
+    })
+    return opts
 end
 
 local function tryHop(now)
@@ -826,6 +869,7 @@ local function tryHop(now)
         if not serverEmpty then label("Chờ Server V2"); return end
         waiting = now+45
         label("Tìm server…")
+        markVisited(here, SERVER_COOLDOWN)
         queueScriptOnHop()
         bus:FireServer("empty")
         return
@@ -842,19 +886,8 @@ local function tryHop(now)
     if not ok then return failHop(dest) end
 
     if not dest then
-        queueScriptOnHop()
-        local fallbackOk = pcall(function()
-            target = "__PLACE__"
-            waiting = os.clock()+20
-            label("Vào server mới…")
-            TS:Teleport(game.PlaceId, me)
-        end)
-        if not fallbackOk then
-            target,waiting = nil,0
-            queuedForTeleport = false
-            retry = os.clock()+HOP_COOLDOWN
-            label("Đổi sau "..HOP_COOLDOWN.."s")
-        end
+        retry = os.clock()+HOP_COOLDOWN
+        label("Chưa có đích")
         return
     end
 
@@ -863,14 +896,20 @@ local function tryHop(now)
     end
 
     target,waiting = dest,os.clock()+40
-    seen[dest] = true
-    saveSeen()
+    markVisited(here, SERVER_COOLDOWN)
+    markVisited(dest, SERVER_COOLDOWN)
     queueScriptOnHop()
     label("Đang chuyển…")
 
     local sent,err = pcall(function()
-        TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
+        local opts = buildTeleportOptions(dest)
+        TS:TeleportAsync(game.PlaceId, { me }, opts)
     end)
+    if not sent then
+        sent,err = pcall(function()
+            TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
+        end)
+    end
     if not sent and target==dest then failHop(err) end
 end
 
@@ -957,6 +996,11 @@ local function loot(root,now)
     if elapsed>=LOOT_LIMIT or (not best and elapsed>=DROP_WINDOW) then
         stop()
         s = nil
+        if HOP_AFTER_POP and ready then
+            enabled = true
+            since = nil
+            label("Tìm Sprout")
+        end
     elseif best then
         if s.token~=best then
             cancelTween()
