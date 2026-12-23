@@ -832,9 +832,9 @@ if bus then
     end)
 else
     inbox = TS.TeleportInitFailed:Connect(function(p,result,msg,place,opts)
-        if p~=me or place~=game.PlaceId or not target or waiting==0 then return end
+        if p~=me or place~=game.PlaceId or waiting==0 then return end
         local id = opts and opts.ServerInstanceId
-        if id and id~="" and id:lower()~=target then return end
+        if target and id and id~="" and id:lower()~=target then return end
         failHop(msg,result)
     end)
 end
@@ -924,22 +924,29 @@ local function shuffleList(list)
     return copy
 end
 
+local function pickUnvisitedFromList(list, getId)
+    for _, row in ipairs(list) do
+        local rawId = getId and getId(row) or row
+        local dest = usable(rawId)
+        if dest then
+            return dest
+        end
+    end
+    return nil
+end
+
 local candidates,refreshAt = {},0
 
 local function choose()
     local apiServers = fetchPublicServers()
     if #apiServers > 0 then
         local pool = shuffleList(apiServers)
-        for _,id in ipairs(pool) do
-            local dest = usable(id)
-            if dest then return dest end
-        end
-    end
-
-    for _,id in ipairs(EXTRA) do
-        local dest = usable(id)
+        local dest = pickUnvisitedFromList(pool)
         if dest then return dest end
     end
+
+    local extraDest = pickUnvisitedFromList(EXTRA)
+    if extraDest then return extraDest end
 
     if USE_FRIENDS then
         if os.clock()>=refreshAt then
@@ -947,11 +954,16 @@ local function choose()
             if ok and type(res)=="table" then candidates = res end
             refreshAt = os.clock()+10
         end
+        local friendPool = {}
         for _,row in ipairs(candidates) do
             if tonumber(row.PlaceId)==game.PlaceId then
-                local dest = usable(row.GameId)
-                if dest then return dest end
+                table.insert(friendPool, row)
             end
+        end
+        if #friendPool > 0 then
+            friendPool = shuffleList(friendPool)
+            local friendDest = pickUnvisitedFromList(friendPool, function(row) return row.GameId end)
+            if friendDest then return friendDest end
         end
     end
 
@@ -990,13 +1002,26 @@ local function tryHop(now)
     if not fresh or not fresh.complete or s then since = nil; return end
     if not ok then return failHop(dest) end
 
-    if not dest then
-        retry = os.clock()+HOP_COOLDOWN
-        label("Chưa có đích")
+    if not me.Character or not lastHum or lastHum.Parent~=me.Character or lastHum.Health<=0 then
         return
     end
 
-    if not me.Character or not lastHum or lastHum.Parent~=me.Character or lastHum.Health<=0 then
+    if not dest then
+        target,waiting = nil,now+40
+        markVisited(here, SERVER_COOLDOWN)
+        queueScriptOnHop()
+        label("Hop ngẫu nhiên…")
+
+        local sent,err = pcall(function()
+            if type(TS.TeleportAsync) == "function" then
+                TS:TeleportAsync(game.PlaceId, { me })
+            else
+                TS:Teleport(game.PlaceId, me)
+            end
+        end)
+        if not sent then
+            failHop(err, "773")
+        end
         return
     end
 
