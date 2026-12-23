@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 300S TTL + 50P SCAN + 773 GUARD)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 300S TTL + 50P SCAN + 773 UNSTICK)
 --==================================================
 
 -- CẤU HÌNH
@@ -682,13 +682,15 @@ local function queueScriptOnHop()
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 300S + 50P SCAN + SHUFFLE + 773 GUARD)
+-- AUTO HOP (COOLDOWN 300S + 50P SCAN + SHUFFLE + 773 UNSTICK)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
 local here = game.JobId:lower()
 local failed,ready = {},true
 local visited = {} -- [jobIdLower] = expireTimestamp (os.time())
+local streak773 = 0
+local serverCache, serverCacheAt = {}, 0
 
 local function getStore()
     local g = (type(getgenv) == "function" and getgenv()) or _G
@@ -754,9 +756,19 @@ end
 label(ready and "Tìm Sprout" or "Thiếu JobId")
 
 hopBtn.Activated:Connect(function()
-    if not ready or waiting>0 then return end
+    if not ready then return end
+    if waiting > 0 then
+        waiting, target, retry = 0, nil, 0
+        queuedForTeleport = false
+        enabled = true
+        since = nil
+        version = version + 1
+        label("Tìm Sprout")
+        return
+    end
     enabled = not enabled
     since = nil
+    retry = 0
     version = version+1
     label(enabled and "Tìm Sprout" or "Hop tắt")
 end)
@@ -777,9 +789,12 @@ local function isFull(result,msg)
 end
 
 local function isRestricted773(result,msg)
-    local t = tostring(msg):lower()
-    return tostring(result):find("773",1,true) ~= nil
+    local r = tostring(result or ""):lower()
+    local t = tostring(msg or ""):lower()
+    return r:find("773",1,true) ~= nil
         or t:find("773",1,true) ~= nil
+        or r:find("flooded",1,true) ~= nil
+        or r:find("unauthorized",1,true) ~= nil
         or t:find("restricted",1,true) ~= nil
         or t:find("flooded",1,true) ~= nil
 end
@@ -795,22 +810,31 @@ local function failHop(msg,result)
         elseif restricted then
             failed[target] = now + TELEPORT_773_SKIP
         else
-            failed[target] = now + 120
+            failed[target] = now + 60
         end
     end
 
     target,waiting = nil,0
     queuedForTeleport = false
+    since = nil
 
     if restricted then
-        retry = now + TELEPORT_773_WAIT
-        label("Lỗi 773 • Chờ "..TELEPORT_773_WAIT.."s")
-        warn("[Hop] 773 bị chặn dịch chuyển, giãn nhịp:", msg)
+        streak773 += 1
+        serverCacheAt = 0
+        local waitSec = math.min(35, 10 + streak773 * 5)
+        retry = now + waitSec
+        if streak773 >= 3 then
+            table.clear(failed)
+            streak773 = 0
+        end
+        label("773 • Hop lại "..waitSec.."s")
+        warn("[Hop] 773 -> thử lại sau "..waitSec.."s:", msg)
         return
     end
 
-    retry = now + (full and FULL_WAIT or 8)
-    label(full and "Đầy • Đổi server" or "Hop lỗi • 8s")
+    streak773 = 0
+    retry = now + (full and FULL_WAIT or 5)
+    label(full and "Đầy • Đổi server" or "Hop lỗi • 5s")
     if not full then warn("[Hop]",result,msg) end
 end
 
@@ -856,8 +880,6 @@ local function getRequester()
     if fluxus and type(fluxus.request) == "function" then return fluxus.request end
     return nil
 end
-
-local serverCache, serverCacheAt = {}, 0
 
 local function fetchPublicServers()
     if os.clock() - serverCacheAt < SERVER_CACHE_TTL and #serverCache > 0 then
@@ -1007,7 +1029,9 @@ local function tryHop(now)
     end
 
     if not dest then
-        target,waiting = nil,now+40
+        target = nil
+        waiting = now+12
+        retry = now+12
         markVisited(here, SERVER_COOLDOWN)
         queueScriptOnHop()
         label("Hop ngẫu nhiên…")
@@ -1020,12 +1044,13 @@ local function tryHop(now)
             end
         end)
         if not sent then
+            waiting = 0
             failHop(err, "773")
         end
         return
     end
 
-    target,waiting = dest,os.clock()+40
+    target,waiting = dest,os.clock()+25
     markVisited(here, SERVER_COOLDOWN)
     markVisited(dest, SERVER_COOLDOWN)
     queueScriptOnHop()
