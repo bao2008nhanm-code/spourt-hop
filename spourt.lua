@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.3
+-- AUTOSPROUT MOBILE V3.4
 --==================================================
 
 -- CẤU HÌNH
@@ -13,12 +13,14 @@ local FULL_WAIT = 0.5
 local FULL_SKIP = 120
 local FARM_DELAY = 0.5
 local SPRAY_WAIT = 1
-local DROP_WINDOW = 3
-local LOOT_LIMIT = 20
+local DROP_WINDOW = 10
+local LOOT_LIMIT = 40
 
 local TWEEN_SPEED = 60 -- studs/giây khi bay tới Sprout
 local FLY_HEIGHT = 25  -- độ cao bay phía trên field
 local LOOT_SPEED = 60  -- WalkSpeed khi nhặt token
+local FARM_SPEED = 30  -- WalkSpeed khi đi vòng farm
+local FARM_RADIUS = 9  -- bán kính đi vòng quanh Sprout
 local STAND_DIST = 6   -- đứng cách tâm Sprout bao nhiêu studs
 local REACH = 12       -- trong khoảng này coi như đã tới nơi
 
@@ -120,7 +122,7 @@ local function text(parent,name,x,y,w,h,str,sz,color,bg)
     return o
 end
 
-local bar = text(card,"Drag",12,1,236,50,"     AutoSprout V3.3",16,gold)
+local bar = text(card,"Drag",12,1,236,50,"     AutoSprout V3.4",16,gold)
 
 for i=0,5 do
     round(new("Frame",bar,{
@@ -265,12 +267,12 @@ local function stop()
     end
 end
 
-local function walk(hum,goal)
+local function walk(hum,goal,speed)
     if walker~=hum then
         walker = hum
         oldSpeed = hum.WalkSpeed
     end
-    hum.WalkSpeed = LOOT_SPEED
+    hum.WalkSpeed = speed or LOOT_SPEED
     hum:MoveTo(goal)
 end
 
@@ -918,6 +920,90 @@ local function loot(root,now)
 end
 
 --==================================================
+-- FARM DI CHUYỂN: nhặt token, hết token thì đi vòng
+--==================================================
+local function circle(root,now)
+    local f = s.item.field
+    local sp = s.item.pos
+
+    if not s.angle then
+        s.angle = math.atan2(root.Position.Z-sp.Z, root.Position.X-sp.X)
+        s.stepAt = 0
+    end
+
+    local reached = s.goal and Vector3.new(
+        s.goal.X-root.Position.X, 0, s.goal.Z-root.Position.Z
+    ).Magnitude<=3
+
+    -- tới điểm hoặc kẹt quá 1.5s thì sang điểm kế
+    if not s.goal or reached or now-s.stepAt>=1.5 then
+        s.angle += math.pi/4
+        local p = Vector3.new(
+            sp.X+math.cos(s.angle)*FARM_RADIUS,
+            root.Position.Y,
+            sp.Z+math.sin(s.angle)*FARM_RADIUS
+        )
+        -- không cho đi ra ngoài field
+        local v = f.cf:PointToObjectSpace(p)
+        local mx = math.max(0,f.size.X/2-2)
+        local mz = math.max(0,f.size.Z/2-2)
+        s.goal = f.cf:PointToWorldSpace(Vector3.new(
+            math.clamp(v.X,-mx,mx), v.Y, math.clamp(v.Z,-mz,mz)
+        ))
+        s.stepAt = now
+    end
+
+    walk(s.hum,s.goal,FARM_SPEED)
+end
+
+local function farmMove(root,now)
+    local f = s.item.field
+
+    local function ok(t)
+        if not t or not t.Parent or s.skip[t] then
+            return
+        end
+        local p = pos(t)
+        if inside(f,p) then
+            return p
+        end
+    end
+
+    -- giữ token đang đi tới, tránh đổi qua đổi lại
+    local goal = ok(s.farmToken)
+
+    if goal then
+        local flat = Vector3.new(goal.X-root.Position.X,0,goal.Z-root.Position.Z).Magnitude
+        if flat<=2 or now-s.tokenAt>=3 then -- đã nhặt hoặc bị kẹt
+            s.skip[s.farmToken] = true
+            goal = nil
+        end
+    end
+
+    if not goal then
+        s.farmToken = nil
+        local dist
+        for _,t in ipairs(tokens()) do
+            local p = ok(t)
+            if p then
+                local d = (p-root.Position).Magnitude
+                if not dist or d<dist then
+                    s.farmToken,goal,dist = t,p,d
+                end
+            end
+        end
+        s.tokenAt = now
+    end
+
+    if goal then
+        s.goal = nil
+        walk(s.hum,goal,LOOT_SPEED)
+    else
+        circle(root,now)
+    end
+end
+
+--==================================================
 -- VÒNG ĐIỀU KHIỂN CHÍNH
 --==================================================
 local function tickClient()
@@ -1032,12 +1118,22 @@ local function tickClient()
 
     local f = s.item.field
 
-    if not nearSprout(root,s.item) then
+    -- đang farm thì được đi khắp field để nhặt token
+    local close = nearSprout(root,s.item)
+        or (s.farming and inside(f,root.Position))
+
+    if not close then
+        if walker then
+            stop()
+        end
+        s.farming = false
+        s.angle,s.goal = nil,nil
         taskLine.Text = "Đang bay • "..f.name
         return travel(root)
     end
 
-    stop()
+    s.farming = true
+    cancelTween()
 
     -- AUTO SPRINKLER (đặt lại cho mỗi Sprout)
     if not watered or watered.uid~=s.item.uid then
@@ -1076,6 +1172,11 @@ local function tickClient()
         r:FireServer()
         s.nextFarm = now+FARM_DELAY
     end
+
+    -- DI CHUYỂN KHI FARM
+    if now>=(s.ready or 0) then
+        farmMove(root,now)
+    end
 end
 
 --==================================================
@@ -1092,9 +1193,11 @@ while alive and gui.Parent do
             warn("[AutoSprout]",err)
         end
     end
-    -- Khi loot thì cập nhật mỗi frame
+    -- Khi loot hoặc đang farm thì cập nhật nhanh hơn
     if s and s.popped then
         task.wait()
+    elseif s and s.farming then
+        task.wait(0.05)
     else
         task.wait(0.15)
     end
