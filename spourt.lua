@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3
+-- AUTOSPROUT MOBILE V3.1
 --==================================================
 
 -- CẤU HÌNH
@@ -8,7 +8,10 @@ local AUTO_NEXT = false
 local USE_FRIENDS = true
 
 local EXTRA = {}
+
 local EMPTY_WAIT = 12
+local FULL_WAIT = 2
+local FULL_SKIP = 120
 
 local FARM_DELAY = 0.5
 local SPRAY_WAIT = 1
@@ -29,7 +32,6 @@ end
 
 local pg = me:WaitForChild("PlayerGui")
 
--- Xóa GUI cũ
 local old = pg:FindFirstChild("AutoSproutMobile")
 
 if old and old:IsA("ScreenGui") then
@@ -38,7 +40,7 @@ if old and old:IsA("ScreenGui") then
 end
 
 --==================================================
--- GIAO DIỆN MOBILE
+-- GUI MOBILE
 --==================================================
 
 local rgb = Color3.fromRGB
@@ -141,11 +143,12 @@ end
 local bar = text(
     card,"Drag",
     12,1,236,50,
-    "     AutoSprout V3",
-    17,gold
+    "     AutoSprout V3.1",
+    16,gold
 )
 
 for i=0,5 do
+
     round(new("Frame",bar,{
         Size = box(3,3),
 
@@ -208,13 +211,14 @@ local hopBtn = text(
 --==================================================
 
 local x,y,mini = 12,12,false
+
 local finger,origin,x0,y0
 
 local function layout()
 
     local a = area.AbsoluteSize
 
-    if a.X < 1 or a.Y < 1 then
+    if a.X<1 or a.Y<1 then
         return
     end
 
@@ -247,11 +251,9 @@ local function layout()
     )
 
     card.Position = box(x,y)
-
     bar.Size = box(w-66,50)
 
     fold.Position = box(w-50,4)
-
     fold.Text = mini and "+" or "−"
 
     body.Visible = not mini
@@ -265,11 +267,12 @@ bar.InputBegan:Connect(function(i)
         return
     end
 
-    if i.UserInputType == T.Touch
-        or i.UserInputType == T.MouseButton1 then
+    if i.UserInputType==T.Touch
+        or i.UserInputType==T.MouseButton1 then
 
         finger = i
         origin = i.Position
+
         x0 = x
         y0 = y
     end
@@ -282,12 +285,12 @@ local changed = input.InputChanged:Connect(function(i)
     end
 
     local mouse =
-        finger.UserInputType == T.MouseButton1
+        finger.UserInputType==T.MouseButton1
 
-    if i == finger
+    if i==finger
         or (
             mouse and
-            i.UserInputType == T.MouseMovement
+            i.UserInputType==T.MouseMovement
         ) then
 
         x = x0+i.Position.X-origin.X
@@ -299,8 +302,8 @@ end)
 
 local ended = input.InputEnded:Connect(function(i)
 
-    if i == finger
-        or i.UserInputType == T.MouseButton1 then
+    if i==finger
+        or i.UserInputType==T.MouseButton1 then
 
         finger = nil
     end
@@ -316,7 +319,6 @@ area:GetPropertyChangedSignal(
 ):Connect(function()
 
     finger = nil
-
     layout()
 end)
 
@@ -331,10 +333,10 @@ end)
 
 layout()
 
-print("[AutoSprout V3] Đã tạo GUI")
+print("[AutoSprout] Đã tạo GUI")
 
 --==================================================
--- ĐIỀU KHIỂN AUTO
+-- TỰ ĐỘNG KHỞI ĐỘNG
 --==================================================
 
 local running = AUTO_START
@@ -422,6 +424,7 @@ gui.Destroying:Connect(function()
 end)
 
 if script then
+
     script.Destroying:Connect(function()
 
         if gui.Parent then
@@ -430,8 +433,16 @@ if script then
     end)
 end
 
+-- Chờ map tải khi vừa join
+if not game:IsLoaded() then
+
+    taskLine.Text = "Đang tải map…"
+
+    game.Loaded:Wait()
+end
+
 --==================================================
--- KẾT NỐI SERVER NẾU CÓ
+-- SERVER V2 NẾU ĐÃ CÀI
 --==================================================
 
 local bus = rs:WaitForChild("AutoSproutV2",4)
@@ -443,13 +454,10 @@ end
 local function fail(msg)
 
     info.Text = "AutoSprout • Đã dừng"
-
     taskLine.Text = msg
-
     hiveLine.Text = "Kiểm tra Output / Client"
 
     pause.Visible = false
-
     hopBtn.Visible = false
 
     warn("[AutoSprout] "..msg)
@@ -629,8 +637,7 @@ local function hive(now)
                 or h.Name:match("%d+")
             )
 
-            if n
-                and n>0
+            if n and n>0
                 and n%1==0
                 and not tried[n]
                 and (not id or n<id) then
@@ -668,9 +675,7 @@ local function hive(now)
     elseif best then
 
         pending = best
-
         tried[id] = true
-
         sent = now
 
         hiveLine.Text = "Đã yêu cầu tổ "..id
@@ -684,7 +689,7 @@ local function hive(now)
 end
 
 --==================================================
--- NHẬN DIỆN FIELD VÀ SPROUT
+-- TÌM SPROUT VÀ FIELD
 --==================================================
 
 local function pos(o)
@@ -758,7 +763,6 @@ local function scan()
     end
 
     if #fields==0 then
-
         return nil,"Chưa tải được field"
     end
 
@@ -793,7 +797,6 @@ local function scan()
             end
 
             if not found then
-
                 complete = false
             end
         end
@@ -806,7 +809,7 @@ local function scan()
 end
 
 --==================================================
--- AUTO HOP SERVER V3
+-- AUTO HOP V3.1
 --==================================================
 
 local map = nil
@@ -815,7 +818,6 @@ local stamp = -math.huge
 
 local waiting = 0
 local retry = 0
-
 local target = nil
 
 local here = game.JobId:lower()
@@ -825,7 +827,7 @@ local failed = {}
 
 local ready = true
 
--- Lưu lịch sử server trong cùng phiên
+-- Lưu server đã ghé
 if not bus then
 
     local key =
@@ -858,7 +860,6 @@ label(
     or "Thiếu ID / lịch sử"
 )
 
--- Bật tắt Hop
 hopBtn.Activated:Connect(function()
 
     if not ready or waiting>0 then
@@ -877,7 +878,7 @@ hopBtn.Activated:Connect(function()
     )
 end)
 
--- Dừng Hop khi thấy Sprout
+-- Khi tìm thấy Sprout
 local function foundSprout()
 
     since = nil
@@ -890,25 +891,67 @@ local function foundSprout()
     end
 end
 
--- Xử lý lỗi Hop
-local function failHop(msg)
+--==================================================
+-- NHẬN DIỆN SERVER FULL
+--==================================================
+
+local function isFull(result,msg)
+
+    if result==Enum.TeleportResult.GameFull then
+        return true
+    end
+
+    if result
+        and result~=Enum.TeleportResult.Failure then
+
+        return false
+    end
+
+    local t = tostring(msg):lower()
+
+    return t:find("gamefull",1,true)
+        or t:find("server is full",1,true)
+        or t:find("server full",1,true)
+        or t:find("game is full",1,true)
+        or t:find("game full",1,true)
+        or t:find("experience is full",1,true)
+        or t:find("máy chủ đã đầy",1,true)
+        or t:find("server đầy",1,true)
+end
+
+-- Xử lý lỗi chuyển server
+local function failHop(msg,result)
+
+    local now = os.clock()
+
+    local full = target and isFull(result,msg)
 
     if target then
 
-        failed[target] = os.clock()+90
+        failed[target] =
+            now+(full and FULL_SKIP or 90)
     end
 
     target = nil
     waiting = 0
-    retry = os.clock()+30
 
-    label("Hop lỗi • 30s")
+    retry =
+        now+(full and FULL_WAIT or 30)
 
-    warn("[Hop]",msg)
+    if full then
+
+        label("Đầy • Đổi server")
+
+    else
+
+        label("Hop lỗi • 30s")
+
+        warn("[Hop]",result,msg)
+    end
 end
 
 --==================================================
--- NHẬN THÔNG TIN SERVER
+-- THEO DÕI TELEPORT
 --==================================================
 
 if bus then
@@ -919,7 +962,9 @@ if bus then
             if kind=="map" then
 
                 map = a
+
                 serverEmpty = b
+
                 stamp = os.clock()
 
                 if map and #map.items>0 then
@@ -937,12 +982,17 @@ if bus then
 
                 retry = os.clock()+(b or 15)
 
+                local status = {
+                    none = "Chưa có đích",
+                    failed = "Thử server khác",
+                    cooldown = "Đang chờ",
+                    full = "Đầy • Đổi server"
+                }
+
                 if enabled then
 
                     label(
-                        a=="none"
-                        and "Chưa có đích"
-                        or tostring(a)
+                        status[a] or tostring(a)
                     )
                 end
             end
@@ -952,18 +1002,28 @@ if bus then
 else
 
     inbox = TS.TeleportInitFailed:Connect(
-        function(p,result,msg,place)
+        function(p,result,msg,place,opts)
 
-            if p==me
-                and place==game.PlaceId
-                and target then
+            if p~=me
+                or place~=game.PlaceId
+                or not target
+                or waiting==0 then
 
-                failHop(
-                    tostring(result)
-                    .." "
-                    ..tostring(msg)
-                )
+                return
             end
+
+            local id =
+                opts and opts.ServerInstanceId
+
+            -- Bỏ qua thông báo lỗi từ lần Hop cũ
+            if id
+                and id~=""
+                and id:lower()~=target then
+
+                return
+            end
+
+            failHop(msg,result)
         end
     )
 end
@@ -988,13 +1048,15 @@ local function usable(id)
     end
 end
 
+local candidates = {}
+local refreshAt = 0
+
 --==================================================
--- TÌM SERVER KHÁC
+-- TÌM SERVER TIẾP THEO
 --==================================================
 
 local function choose()
 
-    -- Danh sách JobId đã cung cấp
     for _,id in ipairs(EXTRA) do
 
         local dest = usable(id)
@@ -1008,10 +1070,16 @@ local function choose()
         return
     end
 
-    -- Server bạn bè đang chơi
-    local friends = me:GetFriendsInUniverseAsync()
+    -- Cập nhật danh sách mỗi 30 giây
+    if os.clock()>=refreshAt then
 
-    for _,row in ipairs(friends) do
+        candidates =
+            me:GetFriendsInUniverseAsync()
+
+        refreshAt = os.clock()+30
+    end
+
+    for _,row in ipairs(candidates) do
 
         if tonumber(row.PlaceId)==game.PlaceId then
 
@@ -1030,7 +1098,6 @@ end
 
 local function tryHop(now)
 
-    -- Không Hop khi đang farm hoặc loot
     if not enabled
         or s
         or not map.complete
@@ -1043,8 +1110,8 @@ local function tryHop(now)
 
     since = since or now
 
-    -- Đếm ngược
-    if now-since < EMPTY_WAIT then
+    -- Chờ map và Sprout tải
+    if now-since<EMPTY_WAIT then
 
         label(
             "Chờ "
@@ -1093,7 +1160,7 @@ local function tryHop(now)
         return
     end
 
-    -- Kiểm tra lại Sprout trước khi Hop
+    -- Kiểm tra lại Sprout trước khi chuyển
     local fresh = scan()
 
     if fresh and #fresh.items>0 then
@@ -1115,7 +1182,7 @@ local function tryHop(now)
         return failHop(dest)
     end
 
-    -- Không có server khác thì ở lại
+    -- Nếu hết server phù hợp
     if not dest then
 
         retry = os.clock()+30
@@ -1147,7 +1214,8 @@ local function tryHop(now)
         )
     end)
 
-    if not sent then
+    -- Nếu server full sẽ tự bỏ qua
+    if not sent and target==dest then
 
         failHop(err)
     end
@@ -1174,7 +1242,8 @@ local function travel(root,now)
 
             s = nil
 
-            taskLine.Text = "Không tìm được đường"
+            taskLine.Text =
+                "Không tìm được đường"
 
             return
         end
@@ -1228,7 +1297,9 @@ local function travel(root,now)
             or {{Position=goal}}
 
         s.index = 1
+
         s.sent = nil
+
         s.deadline = os.clock()+4
 
         return
@@ -1272,6 +1343,7 @@ local function travel(root,now)
         s.hum:MoveTo(p.Position)
 
         s.sent = s.index
+
         s.refresh = now+1
     end
 end
@@ -1381,7 +1453,7 @@ local function tickClient()
     local hum = char
         and char:FindFirstChildOfClass("Humanoid")
 
-    -- Kiểm tra hồi sinh
+    -- Tự động xử lý hồi sinh
     if not root
         or not hum
         or hum.Health<=0
@@ -1390,6 +1462,7 @@ local function tickClient()
         stop()
 
         lastHum = hum
+
         s = nil
         watered = nil
         since = nil
@@ -1404,10 +1477,10 @@ local function tickClient()
         end
     end
 
-    -- Kiểm tra chuyển server
     if waiting>now then
 
-        taskLine.Text = "Đang chuyển server…"
+        taskLine.Text =
+            "Đang chuyển server…"
 
         return
     end
@@ -1417,12 +1490,12 @@ local function tickClient()
         failHop("Quá thời gian chờ")
     end
 
-    -- Tự động nhận tổ
+    -- Tự động nhận tổ khi join
     hive(now)
 
     local issue
 
-    -- Quét Sprout
+    -- Tìm Sprout ngay khi join
     if not bus then
 
         map,issue = scan()
@@ -1456,14 +1529,14 @@ local function tickClient()
         foundSprout()
     end
 
-    -- Kiểm tra vị trí sprinkler
+    -- Kiểm tra sprinkler
     if watered
         and not inside(watered,root.Position) then
 
         watered = nil
     end
 
-    -- Ưu tiên loot token
+    -- Ưu tiên loot
     if s and s.popped then
 
         if inside(s.item.field,root.Position) then
@@ -1476,7 +1549,7 @@ local function tickClient()
         s = nil
     end
 
-    -- Tìm Sprout gần nhất
+    -- Chọn Sprout gần nhất
     local best,score,found
 
     for _,item in ipairs(map.items) do
@@ -1496,12 +1569,13 @@ local function tickClient()
             if not score or d<score then
 
                 best = item
+
                 score = d
             end
         end
     end
 
-    -- Phát hiện Sprout đã vỡ
+    -- Kiểm tra Sprout đã vỡ
     if s and not found then
 
         stop()
@@ -1528,7 +1602,7 @@ local function tickClient()
         s = nil
     end
 
-    -- Chọn mục tiêu
+    -- Không có Sprout thì tìm server khác
     if not s then
 
         if not best then
@@ -1569,7 +1643,7 @@ local function tickClient()
     s.tries = 0
 
     --==================================================
-    -- AUTO SPRINKLER BUILDER
+    -- AUTO SPRINKLER
     --==================================================
 
     if not watered or watered.name~=f.name then
@@ -1603,6 +1677,7 @@ local function tickClient()
 
         s.seen = {}
         s.skip = {}
+
         s.nextFarm = now
 
         for _,t in ipairs(tokens()) do
@@ -1617,7 +1692,7 @@ local function tickClient()
     end
 
     --==================================================
-    -- AUTO TOOL COLLECT
+    -- AUTO FARM TOOLCOLLECT
     --==================================================
 
     if now>=(s.ready or 0)
@@ -1632,7 +1707,8 @@ local function tickClient()
             return
         end
 
-        taskLine.Text = "Farm • "..f.name
+        taskLine.Text =
+            "Farm • "..f.name
 
         r:FireServer()
 
@@ -1641,7 +1717,7 @@ local function tickClient()
 end
 
 --==================================================
--- KHỞI CHẠY AUTOSPROUT MOBILE V3
+-- KHỞI CHẠY AUTOSPROUT MOBILE V3.1
 --==================================================
 
 while alive and gui.Parent do
