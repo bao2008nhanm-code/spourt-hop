@@ -609,17 +609,21 @@ end
 local queuedForTeleport = false
 
 local function getQueueTeleport()
-    if type(queue_on_teleport) == "function" then
-        return queue_on_teleport
-    end
-    if type(queueonteleport) == "function" then
-        return queueonteleport
-    end
-    if syn and type(syn.queue_on_teleport) == "function" then
-        return syn.queue_on_teleport
-    end
-    if fluxus and type(fluxus.queue_on_teleport) == "function" then
-        return fluxus.queue_on_teleport
+    local env = (type(getgenv) == "function" and getgenv()) or _G
+    local candidates = {
+        queue_on_teleport,
+        queueonteleport,
+        queueteleport,
+        env and env.queue_on_teleport,
+        env and env.queueonteleport,
+        syn and syn.queue_on_teleport,
+        fluxus and fluxus.queue_on_teleport,
+        krnl and krnl.queue_on_teleport,
+    }
+    for _, fn in ipairs(candidates) do
+        if type(fn) == "function" then
+            return fn
+        end
     end
     return nil
 end
@@ -630,24 +634,41 @@ local function queueScriptOnHop()
     end
     local q = getQueueTeleport()
     if not q then
-        warn("[AutoSprout] Executor không hỗ trợ queue_on_teleport")
+        warn("[AutoSprout] Executor không hỗ trợ queue_on_teleport (hãy bật Auto-Execute của executor nếu cần)")
         return false
     end
 
     local payload = string.format([[
-        if not game:IsLoaded() then game.Loaded:Wait() end
-        task.wait(1)
-        local ok, err = pcall(function()
-            loadstring(game:HttpGet(%q .. "?t=" .. tostring(os.clock())))()
+        repeat task.wait() until game:IsLoaded()
+        task.wait(1.5)
+        local url = %q
+        local src
+        local ok = pcall(function()
+            src = game:HttpGet(url)
         end)
-        if not ok then
-            warn("[AutoSprout] Auto-run lỗi:", err)
+        if (not ok or type(src) ~= "string" or #src < 50) then
+            local req = (syn and syn.request) or (http and http.request) or request
+            if req then
+                local r = req({ Url = url, Method = "GET" })
+                src = r and r.Body
+            end
+        end
+        if type(src) == "string" and #src >= 50 then
+            local fn, err = loadstring(src)
+            if fn then
+                fn()
+            else
+                warn("[AutoSprout] Auto-run loadstring lỗi:", err)
+            end
+        else
+            warn("[AutoSprout] Auto-run không tải được script")
         end
     ]], SCRIPT_URL)
 
     local ok, err = pcall(q, payload)
     if ok then
         queuedForTeleport = true
+        print("[AutoSprout] Đã queue auto-run")
         return true
     end
     warn("[AutoSprout] Queue teleport lỗi:", err)
