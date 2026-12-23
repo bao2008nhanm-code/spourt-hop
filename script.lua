@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 120S TTL + PUBLIC SCAN)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 120S TTL + 20P SCAN + 773 GUARD)
 --==================================================
 
 -- CẤU HÌNH
@@ -8,7 +8,8 @@ local AUTO_NEXT = false
 local HOP_AFTER_POP = true
 local USE_FRIENDS = true
 local SERVER_COOLDOWN = 120 -- giây: server đã join thì 120s sau mới được join lại
-local SERVER_CACHE_TTL = 15 -- giây: cache danh sách server công khai
+local SERVER_CACHE_TTL = 45 -- giây: cache danh sách server công khai
+local SERVER_PAGES = 20     -- số trang tối đa khi quét public servers
 local AUTO_RUN_ON_HOP = true
 local EXTRA = {}
 
@@ -21,7 +22,9 @@ local DEBUG_LOG_TOKENS = false
 local EMPTY_WAIT = 1
 local FULL_WAIT = 0.5
 local FULL_SKIP = 120
-local HOP_COOLDOWN = 3
+local HOP_COOLDOWN = 12
+local TELEPORT_773_SKIP = 300
+local TELEPORT_773_WAIT = 18
 local FARM_DELAY = 0.5
 local SPRAY_WAIT = 1
 local DROP_WINDOW = 10
@@ -679,7 +682,7 @@ local function queueScriptOnHop()
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 120S + PUBLIC SCAN + HOP SAU KHI SPROUT VỠ)
+-- AUTO HOP (COOLDOWN 120S + 20P SCAN + 773 GUARD)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
@@ -773,14 +776,41 @@ local function isFull(result,msg)
     return t:find("gamefull",1,true) or t:find("full",1,true) or t:find("đầy",1,true)
 end
 
+local function isRestricted773(result,msg)
+    local t = tostring(msg):lower()
+    return tostring(result):find("773",1,true) ~= nil
+        or t:find("773",1,true) ~= nil
+        or t:find("restricted",1,true) ~= nil
+        or t:find("flooded",1,true) ~= nil
+end
+
 local function failHop(msg,result)
     local now = os.clock()
     local full = target and isFull(result,msg)
-    if target then failed[target] = now+(full and FULL_SKIP or 90) end
+    local restricted = isRestricted773(result,msg)
+
+    if target then
+        if full then
+            failed[target] = now + FULL_SKIP
+        elseif restricted then
+            failed[target] = now + TELEPORT_773_SKIP
+        else
+            failed[target] = now + 120
+        end
+    end
+
     target,waiting = nil,0
     queuedForTeleport = false
-    retry = now+(full and FULL_WAIT or 5)
-    label(full and "Đầy • Đổi server" or "Hop lỗi • 5s")
+
+    if restricted then
+        retry = now + TELEPORT_773_WAIT
+        label("Lỗi 773 • Chờ "..TELEPORT_773_WAIT.."s")
+        warn("[Hop] 773 bị chặn dịch chuyển, giãn nhịp:", msg)
+        return
+    end
+
+    retry = now + (full and FULL_WAIT or 8)
+    label(full and "Đầy • Đổi server" or "Hop lỗi • 8s")
     if not full then warn("[Hop]",result,msg) end
 end
 
@@ -840,7 +870,7 @@ local function fetchPublicServers()
 
     local collected = {}
     local cursor = ""
-    for _ = 1, 3 do
+    for _ = 1, SERVER_PAGES do
         local url = string.format(
             "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
             game.PlaceId,
@@ -871,10 +901,13 @@ local function fetchPublicServers()
         if cursor == "" then
             break
         end
+        task.wait(0.15)
     end
 
-    serverCache = collected
-    serverCacheAt = os.clock()
+    if #collected > 0 then
+        serverCache = collected
+        serverCacheAt = os.clock()
+    end
     return serverCache
 end
 
@@ -960,14 +993,7 @@ local function tryHop(now)
     local sent,err = pcall(function()
         TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
     end)
-    if not sent then
-        sent,err = pcall(function()
-            local opts = Instance.new("TeleportOptions")
-            opts.ServerInstanceId = dest
-            TS:TeleportAsync(game.PlaceId, { me }, opts)
-        end)
-    end
-    if not sent and target==dest then failHop(err) end
+    if not sent and target==dest then failHop(err, "773") end
 end
 
 --==================================================
