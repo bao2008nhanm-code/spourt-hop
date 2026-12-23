@@ -1,368 +1,1187 @@
--- AutoSprout BSS Runner (Executor / Client)
+-- AutoSprout 1.2
+-- LocalScript trong StarterPlayerScripts của place test
+-- Chế độ Local chạy tự động cho mọi người chơi trong place này.
 
-local HOP_ON_EMPTY = false
-local FARM_DELAY = 0.45
-local SPRAY_COOLDOWN = 6
-local LOOT_RADIUS = 60
-local CLAIM_TIMEOUT = 14
+local HOP_EMPTY, HOP_LOOT = true, true
+local FARM_DELAY, SPRAY_WAIT = 0.5, 1
+local DROP_WINDOW, LOOT_LIMIT = 3, 20
 
-local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local TeleportService = game:GetService("TeleportService")
-local HttpService = game:GetService("HttpService")
-local TweenService = game:GetService("TweenService")
-local VirtualUser = game:GetService("VirtualUser")
+local me = game:GetService("Players").LocalPlayer
+local rs = game:GetService("ReplicatedStorage")
+local paths = game:GetService("PathfindingService")
+local studio = game:GetService("RunService"):IsStudio()
 
-local me = Players.LocalPlayer
-if not me then return end
+local function message(code, text)
+    warn("[AutoSprout] " .. code .. " | " .. text)
+end
+
+if not me or not script or not script:IsA("LocalScript") then
+    return message(
+        "SETUP",
+        "Dùng LocalScript trong StarterPlayerScripts."
+    )
+end
 
 if not game:IsLoaded() then
-	pcall(function() game.Loaded:Wait() end)
+    game.Loaded:Wait()
 end
 
-local env = (type(getgenv) == "function" and getgenv()) or _G
-local sessionId = tostring(os.clock()) .. "_" .. tostring(math.random(10000, 99999))
-env.__BSS_AUTOSPROUT_SESSION = sessionId
+print("[AutoSprout] START 1.2", me.Name)
 
-local function active()
-	return env.__BSS_AUTOSPROUT_SESSION == sessionId
+-- KHÔNG KIỂM TRA CHỦ GAME
+-- SERVER V2 QUẢN LÝ QUYỀN RIÊNG
+
+local bus = rs:WaitForChild("AutoSproutV2", 4)
+
+if bus then
+
+    if not bus:IsA("RemoteEvent") then
+        return message(
+            "V2_TYPE",
+            "AutoSproutV2 phải là RemoteEvent."
+        )
+    end
+
+    local untilTime = os.clock() + 10
+
+    while me:GetAttribute("AutoSproutEnabled") == nil
+        and os.clock() < untilTime do
+
+        task.wait(0.2)
+    end
+
+    if me:GetAttribute("AutoSproutEnabled") ~= true then
+        return message(
+            "V2_ACCESS",
+            "Server V2 chưa cấp quyền chạy AutoSprout."
+        )
+    end
 end
 
-local function log(msg)
-	print("[BSS-Sprout] " .. tostring(msg))
+-- CHỐNG CHẠY TRÙNG
+
+if me:GetAttribute("AutoSproutV2Running") then
+
+    return message(
+        "DUPLICATE",
+        "Đã có bản AutoSprout đang chạy."
+    )
 end
 
-local function charParts()
-	local c = me.Character
-	if not c or not c.Parent then return nil, nil, nil end
-	local hrp = c:FindFirstChild("HumanoidRootPart")
-	local hum = c:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then return nil, nil, nil end
-	return c, hrp, hum
+-- GUI TRẠNG THÁI
+
+local gui, label
+local reports = {}
+
+local function status(group, text)
+
+    if reports[group] == text then
+        return
+    end
+
+    reports[group] = text
+
+    print(
+        "[AutoSprout] "
+        .. group
+        .. " | "
+        .. text
+    )
+
+    if label then
+
+        label.Text =
+            "AutoSprout  •  "
+            .. (bus and "V2" or "Local")
+            .. "\n"
+            .. table.concat({
+                reports.Setup or "",
+                reports.Hive or "",
+                reports.Task or "",
+                reports.Hop or ""
+            }, "\n")
+    end
 end
 
-local function getPos(obj)
-	if not obj or not obj.Parent then return nil end
-	if obj:IsA("BasePart") then return obj.Position end
-	if obj:IsA("Model") then
-		local ok, cf = pcall(function() return obj:GetPivot() end)
-		return ok and cf and cf.Position or nil
-	end
-	return nil
+local pg = me:WaitForChild("PlayerGui", 5)
+
+if pg then
+
+    gui = Instance.new("ScreenGui")
+    gui.Name = "AutoSproutDiagnostics"
+    gui.ResetOnSpawn = false
+    gui.DisplayOrder = 80
+
+    label = Instance.new("TextLabel")
+    label.Name = "TrangThai"
+
+    label.Position = UDim2.new(0, 10, 0, 12)
+    label.Size = UDim2.new(0.93, -10, 0, 152)
+
+    local bounds = Instance.new("UISizeConstraint")
+
+    bounds.MaxSize = Vector2.new(415, 152)
+    bounds.Parent = label
+
+    label.BackgroundColor3 = Color3.fromRGB(19, 37, 51)
+    label.BackgroundTransparency = 0.1
+
+    label.TextColor3 = Color3.fromRGB(255, 234, 161)
+    label.TextSize = 14
+    label.Font = Enum.Font.GothamBold
+    label.TextWrapped = true
+
+    label.Parent = gui
+    gui.Parent = pg
 end
 
-local function moveToCFrame(hrp, hum, targetCf, speed)
-	if not hrp or not targetCf then return false end
-	local dist = (hrp.Position - targetCf.Position).Magnitude
-	if dist <= 3.5 then
-		hrp.CFrame = targetCf
-		return true
-	end
+me:SetAttribute("AutoSproutV2Running", true)
 
-	local dur = math.clamp(dist / (speed or 55), 0.25, 4.5)
-	local done = false
-	local tween = TweenService:Create(hrp, TweenInfo.new(dur, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { CFrame = targetCf })
-	tween.Completed:Connect(function() done = true end)
-	tween:Play()
+local function release()
 
-	local t0 = os.clock()
-	while not done and (os.clock() - t0) < dur + 0.3 do
-		if not active() then
-			pcall(function() tween:Cancel() end)
-			return false
-		end
-		task.wait(0.05)
-	end
-	return true
+    me:SetAttribute("AutoSproutV2Running", nil)
 end
 
-local function getEvents()
-	return ReplicatedStorage:FindFirstChild("Events")
-end
+script.Destroying:Connect(function()
 
-local function fireRemote(name, ...)
-	local ev = getEvents()
-	local r = ev and ev:FindFirstChild(name)
-	if not r then return false end
-	local args = { ... }
-	local ok = pcall(function()
-		if r:IsA("RemoteEvent") then
-			r:FireServer(unpack(args))
-		elseif r:IsA("RemoteFunction") then
-			r:InvokeServer(unpack(args))
-		end
-	end)
-	return ok
-end
+    release()
 
--- =========================================================
--- CLAIM HIVE (PAD + TOUCH/PROMPT + REMOTE FALLBACK)
--- =========================================================
-local function isMyHive(hive)
-	local spawnPos = me:FindFirstChild("SpawnPos")
-	if spawnPos and spawnPos:IsA("Vector3Value") then
-		local p = getPos(hive)
-		if p and (p - spawnPos.Value).Magnitude < 16 then
-			return true
-		end
-	end
-	for _, d in ipairs(hive:GetDescendants()) do
-		if d:IsA("ValueBase") and tostring(d.Value) == me.Name then
-			return true
-		end
-	end
-	return false
-end
-
-local function isOccupied(hive)
-	if isMyHive(hive) then return false end
-	local pivot = getPos(hive)
-	if not pivot then return true end
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= me then
-			local sp = plr:FindFirstChild("SpawnPos")
-			if sp and sp:IsA("Vector3Value") and (sp.Value - pivot).Magnitude < 14 then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function findClaimPad(hive)
-	local best, bestScore = nil, -1
-	for _, d in ipairs(hive:GetDescendants()) do
-		if d:IsA("BasePart") then
-			local score = 0
-			local n = string.lower(d.Name)
-			if d:FindFirstChildOfClass("TouchTransmitter") then score += 50 end
-			if d:FindFirstChildOfClass("ProximityPrompt") then score += 40 end
-			if d.Shape == Enum.PartType.Cylinder then score += 30 end
-			if string.find(n, "claim", 1, true) or string.find(n, "pad", 1, true) or string.find(n, "circle", 1, true) then score += 25 end
-			if score > bestScore then
-				bestScore = score
-				best = d
-			end
-		end
-	end
-	return best
-end
-
-local function claimHive()
-	local folder = workspace:FindFirstChild("Honeycombs")
-	if not folder then
-		log("Không thấy workspace.Honeycombs")
-		return false
-	end
-
-	local deadline = os.clock() + CLAIM_TIMEOUT
-	while active() and os.clock() < deadline do
-		for _, hive in ipairs(folder:GetChildren()) do
-			if isMyHive(hive) then
-				log("Đã có tổ: " .. hive.Name)
-				return true
-			end
-		end
-
-		for _, hive in ipairs(folder:GetChildren()) do
-			if not isOccupied(hive) then
-				local pad = findClaimPad(hive)
-				local _, hrp, hum = charParts()
-				if pad and hrp then
-					moveToCFrame(hrp, hum, pad.CFrame * CFrame.new(0, 3.2, 0), 58)
-					if type(firetouchinterest) == "function" then
-						pcall(function()
-							firetouchinterest(hrp, pad, 0)
-							task.wait(0.05)
-							firetouchinterest(hrp, pad, 1)
-						end)
-					end
-				end
-
-				for _, prompt in ipairs(hive:GetDescendants()) do
-					if prompt:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
-						pcall(function() fireproximityprompt(prompt) end)
-					end
-				end
-
-				local id = tonumber(tostring(hive.Name):match("%d+"))
-				if id then
-					fireRemote("ClaimHive", id)
-					fireRemote("PlayerHiveCommand", "ClaimHive", id)
-				end
-
-				task.wait(1.0)
-				if isMyHive(hive) then
-					log("Claim thành công tổ: " .. hive.Name)
-					return true
-				end
-			end
-		end
-
-		task.wait(0.8)
-	end
-
-	log("Chưa xác nhận được tổ (có thể game chặn remote claim)")
-	return false
-end
-
--- =========================================================
--- SPROUT & FIELD SCAN
--- =========================================================
-local function getFields()
-	local zones = workspace:FindFirstChild("FlowerZones") or workspace:FindFirstChild("Fields")
-	if not zones then return {} end
-	local list = {}
-	for _, z in ipairs(zones:GetChildren()) do
-		if z:IsA("BasePart") then
-			table.insert(list, { name = z.Name, cf = z.CFrame, size = z.Size })
-		elseif z:IsA("Model") then
-			local ok, cf, size = pcall(function() return z:GetBoundingBox() end)
-			if ok then table.insert(list, { name = z.Name, cf = cf, size = size }) end
-		end
-	end
-	return list
-end
-
-local function inField(f, p)
-	if not f or not p then return false end
-	local v = f.cf:PointToObjectSpace(p)
-	return math.abs(v.X) <= f.size.X * 0.5 + 8
-		and math.abs(v.Z) <= f.size.Z * 0.5 + 8
-		and math.abs(v.Y) <= f.size.Y * 0.5 + 20
-end
-
-local function findSproutTarget(fields)
-	local folder = workspace:FindFirstChild("Sprouts")
-	if not folder then return nil end
-
-	for _, sp in ipairs(folder:GetChildren()) do
-		local p = getPos(sp)
-		if p then
-			for _, f in ipairs(fields) do
-				if inField(f, p) then
-					return { inst = sp, pos = p, field = f }
-				end
-			end
-			if fields[1] then
-				local nearest, bestD = fields[1], math.huge
-				for _, f in ipairs(fields) do
-					local d = (f.cf.Position - p).Magnitude
-					if d < bestD then bestD, nearest = d, f end
-				end
-				return { inst = sp, pos = p, field = nearest }
-			end
-		end
-	end
-	return nil
-end
-
--- =========================================================
--- SPRINKLER & COLLECT
--- =========================================================
-local lastSpray = 0
-local lastFarm = 0
-
-local function doSprinkler(fieldName)
-	if (os.clock() - lastSpray) < SPRAY_COOLDOWN then return end
-	local ok = fireRemote("PlayerActivesCommand", { Name = "Sprinkler Builder" })
-	if ok then
-		lastSpray = os.clock()
-		log("Đặt Sprinkler tại " .. tostring(fieldName))
-	end
-end
-
-local function doCollect()
-	if (os.clock() - lastFarm) < FARM_DELAY then return end
-	lastFarm = os.clock()
-	fireRemote("ToolCollect")
-
-	local c, _, hum = charParts()
-	if c and hum then
-		local tool = c:FindFirstChildOfClass("Tool")
-		if not tool then
-			local bp = me:FindFirstChildOfClass("Backpack")
-			if bp then
-				for _, item in ipairs(bp:GetChildren()) do
-					if item:IsA("Tool") and not string.find(string.lower(item.Name), "sprinkler", 1, true) then
-						pcall(function() hum:EquipTool(item) end)
-						break
-					end
-				end
-			end
-		end
-		if tool then
-			pcall(function() tool:Activate() end)
-		end
-	end
-end
-
-local function lootNearbyTokens(centerPos)
-	local col = workspace:FindFirstChild("Collectibles")
-	if not col then return end
-	local _, hrp, hum = charParts()
-	if not hrp or not hum then return end
-
-	for _, t in ipairs(col:GetChildren()) do
-		if not active() then return end
-		local p = getPos(t)
-		if p and (p - centerPos).Magnitude <= LOOT_RADIUS and (t:IsA("BasePart") and t.Transparency < 0.85 or not t:IsA("BasePart")) then
-			pcall(function() hum:MoveTo(p) end)
-			task.wait(0.18)
-			doCollect()
-		end
-	end
-end
-
-local function hopPublicServer()
-	log("Đang tìm server công khai để hop...")
-	local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true", game.PlaceId)
-	local ok, raw = pcall(function() return game:HttpGet(url) end)
-	if ok and raw then
-		local decOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
-		if decOk and data and type(data.data) == "table" then
-			for _, srv in ipairs(data.data) do
-				if srv.id and srv.id ~= game.JobId and tonumber(srv.playing) and tonumber(srv.maxPlayers) and srv.playing < srv.maxPlayers then
-					pcall(function()
-						TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, me)
-					end)
-					task.wait(4)
-					return
-				end
-			end
-		end
-	end
-	pcall(function() TeleportService:Teleport(game.PlaceId, me) end)
-end
-
--- Anti-AFK
-pcall(function()
-	me.Idled:Connect(function()
-		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new())
-	end)
+    if gui then
+        gui:Destroy()
+    end
 end)
 
--- =========================================================
--- MAIN LOOP
--- =========================================================
-task.spawn(claimHive)
+-- KIỂM TRA REMOTE EVENTS
 
-while active() do
-	local _, hrp, hum = charParts()
-	if hrp and hum then
-		local fields = getFields()
-		local target = findSproutTarget(fields)
+status(
+    "Setup",
+    "Đang kiểm tra ReplicatedStorage.Events"
+)
 
-		if target then
-			moveToCFrame(hrp, hum, CFrame.new(target.pos + Vector3.new(0, 3, 5)), 56)
-			doSprinkler(target.field.name)
-			doCollect()
-			lootNearbyTokens(target.pos)
-		elseif HOP_ON_EMPTY then
-			hopPublicServer()
-			task.wait(5)
-		end
-	end
-	task.wait(0.35)
+status(
+    "Hop",
+    bus and (
+        studio
+        and "Studio • Mô phỏng chuyển server"
+        or "Chuyển server qua V2"
+    )
+    or "Local • Không chuyển server"
+)
+
+local claim, spray, farm
+
+local function refreshEvents()
+
+    local events = rs:FindFirstChild("Events")
+
+    if not events then
+
+        claim, spray, farm = nil, nil, nil
+
+        status(
+            "Setup",
+            "NO_EVENTS • Thiếu ReplicatedStorage.Events"
+        )
+
+        return
+    end
+
+    local missing = {}
+
+    local function get(name)
+
+        local obj = events:FindFirstChild(name)
+
+        if obj and obj:IsA("RemoteEvent") then
+
+            return obj
+        end
+
+        table.insert(
+            missing,
+            name .. (obj and " sai loại" or "")
+        )
+
+        return nil
+    end
+
+    claim = get("ClaimHive")
+    spray = get("PlayerActivesCommand")
+    farm = get("ToolCollect")
+
+    status(
+        "Setup",
+        #missing == 0
+        and "Đã thấy 3 RemoteEvent"
+        or "Kiểm tra Events / "
+            .. table.concat(missing, ", ")
+    )
+end
+
+refreshEvents()
+
+-- ĐỌC ATTRIBUTE VÀ VALUE
+
+local function read(obj, key)
+
+    local a = obj:GetAttribute(key)
+
+    if a ~= nil then
+
+        return a, true
+    end
+
+    local v = obj:FindFirstChild(key, true)
+
+    if v and v:IsA("ValueBase") then
+
+        return v.Value, true
+    end
+
+    return nil, false
+end
+
+-- KIỂM TRA CHỦ TỔ ONG
+
+local keys = {
+    "Owner",
+    "OwnerId",
+    "OwnerUserId",
+    "ClaimedBy",
+    "Claimed",
+    "IsClaimed"
+}
+
+local empty = {
+    [""] = true,
+    ["0"] = true,
+    ["nil"] = true,
+    none = true,
+    empty = true
+}
+
+local function hiveState(hive)
+
+    local state = "unknown"
+
+    for _, key in ipairs(keys) do
+
+        local v, exists = read(hive, key)
+
+        if exists then
+
+            if v == me
+                or v == me.Name
+                or tostring(v) == tostring(me.UserId) then
+
+                return "mine"
+
+            elseif v == true then
+
+                if state ~= "other" then
+                    state = "busy"
+                end
+
+            elseif v ~= false
+                and not empty[tostring(v):lower()] then
+
+                state = "other"
+
+            elseif state == "unknown" then
+
+                state = "free"
+            end
+        end
+    end
+
+    return state
+end
+
+-- AUTO CLAIM HIVE
+
+local function autoClaim()
+
+    local pending, sent, tried = nil, 0, {}
+
+    while true do
+
+        local folder = workspace:FindFirstChild(
+            "Honeycombs"
+        )
+
+        if not folder then
+
+            status(
+                "Hive",
+                "Thiếu Workspace.Honeycombs"
+            )
+
+        else
+
+            local best, id, known = nil, nil, false
+
+            for _, hive in ipairs(folder:GetChildren()) do
+
+                local state = hiveState(hive)
+
+                if state == "mine" then
+
+                    status(
+                        "Hive",
+                        "Tổ đã nhận • " .. hive.Name
+                    )
+
+                    return
+                end
+
+                if state ~= "unknown" then
+                    known = true
+                end
+
+                if state == "free" then
+
+                    local n = tonumber(
+                        read(hive, "HiveId")
+                        or hive.Name:match("%d+")
+                    )
+
+                    if n
+                        and n > 0
+                        and n % 1 == 0
+                        and not tried[n]
+                        and (not id or n < id) then
+
+                        best, id = hive, n
+                    end
+                end
+            end
+
+            if pending
+                and hiveState(pending) == "other" then
+
+                pending = nil
+            end
+
+            if pending and os.clock() - sent >= 5 then
+
+                status(
+                    "Hive",
+                    "Chưa xác nhận tổ "
+                    .. pending.Name
+                    .. " • Kiểm tra Owner và server"
+                )
+
+            elseif not pending then
+
+                if not claim then
+
+                    status(
+                        "Hive",
+                        "Đang chờ ClaimHive"
+                    )
+
+                elseif best then
+
+                    pending = best
+                    tried[id] = true
+                    sent = os.clock()
+
+                    status(
+                        "Hive",
+                        "Đã yêu cầu tổ số " .. id
+                    )
+
+                    -- TỰ ĐIỀN SỐ TỔ TRỐNG
+
+                    claim:FireServer(id)
+
+                elseif not known then
+
+                    status(
+                        "Hive",
+                        "Không đọc được Owner/Claimed của tổ"
+                    )
+
+                else
+
+                    status(
+                        "Hive",
+                        "Không có tổ trống có ID hợp lệ trong lượt dò"
+                    )
+                end
+            end
+        end
+
+        task.wait(
+            os.clock() - sent < 5 and 0.25 or 1
+        )
+    end
+end
+
+-- LẤY VỊ TRÍ
+
+local function pos(obj)
+
+    if obj:IsA("BasePart") then
+        return obj.Position
+    end
+
+    if obj:IsA("Model") then
+        return obj:GetPivot().Position
+    end
+end
+
+-- KIỂM TRA TRONG FIELD
+
+local function inside(f, p)
+
+    if not p then
+        return false
+    end
+
+    local v = f.cf:PointToObjectSpace(p)
+
+    return math.abs(v.X) <= f.size.X / 2
+        and math.abs(v.Z) <= f.size.Z / 2
+        and math.abs(v.Y) <= f.size.Y / 2 + 12
+end
+
+-- AUTO DETECT SPROUT
+
+local function scan()
+
+    local zones = workspace:FindFirstChild("FlowerZones")
+        or workspace:FindFirstChild("Fields")
+
+    local h = workspace:FindFirstChild("Happenings")
+
+    local plants = workspace:FindFirstChild("Sprouts")
+        or (h and h:FindFirstChild("Sprouts"))
+
+    if not zones then
+
+        return nil,
+            "Thiếu Workspace.FlowerZones hoặc Fields"
+    end
+
+    if not plants then
+
+        return nil,
+            "Thiếu Workspace.Sprouts hoặc Happenings.Sprouts"
+    end
+
+    local fields, items = {}, {}
+
+    for _, z in ipairs(zones:GetChildren()) do
+
+        local cf, size
+
+        if z:IsA("BasePart") then
+
+            cf, size = z.CFrame, z.Size
+
+        elseif z:IsA("Model") then
+
+            cf, size = z:GetBoundingBox()
+        end
+
+        if cf then
+
+            table.insert(fields, {
+                name = z.Name,
+                cf = cf,
+                size = size
+            })
+        end
+    end
+
+    if #fields == 0 then
+
+        return nil,
+            "Chưa có field dạng Part hoặc Model"
+    end
+
+    local unmatched = false
+
+    for _, obj in ipairs(plants:GetChildren()) do
+
+        local hp = tonumber(
+            read(obj, "HP")
+            or read(obj, "Health")
+        )
+
+        if read(obj, "Popped") ~= true
+            and (not hp or hp > 0) then
+
+            local p = pos(obj)
+            local found = false
+
+            for _, f in ipairs(fields) do
+
+                if inside(f, p) then
+
+                    found = true
+
+                    table.insert(items, {
+                        uid = obj,
+                        field = f,
+                        pos = p,
+                        source = read(obj, "SproutId")
+                    })
+
+                    break
+                end
+            end
+
+            if not found then
+                unmatched = true
+            end
+        end
+    end
+
+    return {
+        items = items,
+        complete = not unmatched,
+        fields = #fields
+    }
+end
+
+-- SERVER HOP
+
+local map, canHop, updated
+local retry, waiting, queued
+
+retry = 0
+waiting = 0
+updated = -math.huge
+
+if bus then
+
+    bus.OnClientEvent:Connect(function(kind, a, b)
+
+        if kind == "map" then
+
+            map = a
+            canHop = b
+            updated = os.clock()
+
+        elseif kind == "leaving" then
+
+            waiting = os.clock() + 40
+
+        elseif kind == "result" then
+
+            waiting = 0
+            retry = os.clock() + (b or 15)
+
+            if a ~= "cooldown" then
+                queued = nil
+            end
+
+            status(
+                "Hop",
+                "V2 • " .. tostring(a)
+            )
+        end
+    end)
+end
+
+local function hop(reason, uid)
+
+    if not bus or os.clock() < retry then
+        return
+    end
+
+    waiting = os.clock() + 45
+
+    status(
+        "Hop",
+        "Đang yêu cầu chuyển server • " .. reason
+    )
+
+    bus:FireServer(reason, uid)
+end
+
+-- LẤY TOKEN
+
+local function tokens()
+
+    local f = workspace:FindFirstChild("Collectibles")
+        or workspace:FindFirstChild("Tokens")
+
+    return f and f:GetChildren() or {}
+end
+
+local s, watered, previous
+local blocked = {}
+
+-- STOP MOVEMENT
+
+local function stop()
+
+    if s
+        and (s.steps or s.token)
+        and s.hum.Parent then
+
+        s.hum:Move(Vector3.zero)
+    end
+
+    if s then
+
+        s.steps = nil
+        s.token = nil
+    end
+end
+
+-- AUTO MOVE TO FIELD
+
+local function travel(root, now)
+
+    if s.steps and now >= s.deadline then
+
+        stop()
+    end
+
+    if not s.steps then
+
+        if s.tries >= 3 then
+
+            status(
+                "Task",
+                "Không tìm được đường tới "
+                .. s.item.field.name
+            )
+
+            blocked[s.item.uid] = now + 15
+
+            s = nil
+
+            return
+        end
+
+        s.tries = s.tries + 1
+
+        local goal = s.item.field.cf.Position
+
+        if workspace.StreamingEnabled
+            and s.tries == 1 then
+
+            pcall(function()
+
+                me:RequestStreamAroundAsync(goal, 2)
+            end)
+        end
+
+        local path = paths:CreatePath({
+            AgentCanJump = true,
+            AgentCanClimb = true
+        })
+
+        local ok = pcall(function()
+
+            path:ComputeAsync(
+                root.Position,
+                goal
+            )
+        end)
+
+        local steps = ok
+            and path.Status == Enum.PathStatus.Success
+            and path:GetWaypoints()
+
+        path:Destroy()
+
+        s.steps = steps
+            and #steps > 0
+            and steps
+            or {
+                {Position = goal}
+            }
+
+        s.index = 1
+        s.sent = nil
+        s.deadline = os.clock() + 4
+
+        return
+    end
+
+    local point = s.steps[s.index]
+
+    while point do
+
+        local d = point.Position - root.Position
+
+        if d.X * d.X + d.Z * d.Z > 4
+            or math.abs(d.Y) > 6 then
+
+            break
+        end
+
+        s.index = s.index + 1
+
+        point = s.steps[s.index]
+    end
+
+    if not point then
+
+        return stop()
+    end
+
+    if s.sent ~= s.index or now >= s.refresh then
+
+        if s.sent ~= s.index then
+
+            s.deadline = now + 4
+        end
+
+        if point.Action == Enum.PathWaypointAction.Jump then
+
+            s.hum.Jump = true
+        end
+
+        s.hum:MoveTo(point.Position)
+
+        s.sent = s.index
+        s.refresh = now + 1
+    end
+end
+
+-- AUTO LOOT TOKEN
+
+local function loot(root, now)
+
+    local drops = workspace:FindFirstChild("Collectibles")
+        or workspace:FindFirstChild("Tokens")
+
+    status(
+        "Task",
+        drops
+        and "Sprout đã vỡ • Đang tìm token"
+        or "Thiếu Workspace.Collectibles hoặc Tokens"
+    )
+
+    local best, goal, distance
+
+    for _, t in ipairs(tokens()) do
+
+        s.seen[t] = s.seen[t] or now
+
+        local dt = s.seen[t] - s.popped
+
+        local p = pos(t)
+
+        if not s.skip[t]
+            and dt >= -0.5
+            and dt <= DROP_WINDOW
+            and inside(s.item.field, p) then
+
+            local id = read(t, "SourceSproutId")
+                or read(t, "SproutId")
+
+            if id == nil
+                or s.item.source == nil
+                or tostring(id) == tostring(s.item.source) then
+
+                local d = (root.Position - p).Magnitude
+
+                if not distance or d < distance then
+
+                    best = t
+                    goal = p
+                    distance = d
+                end
+            end
+        end
+    end
+
+    local elapsed = now - s.popped
+
+    -- LOOT XONG
+
+    if elapsed >= LOOT_LIMIT
+        or (not best and elapsed >= DROP_WINDOW) then
+
+        stop()
+
+        if drops and bus and HOP_LOOT then
+
+            queued = s.item.uid
+        end
+
+        s = nil
+
+    elseif not best then
+
+        stop()
+
+    elseif s.token ~= best then
+
+        s.token = best
+        s.started = now
+
+        s.hum:MoveTo(goal)
+
+    elseif now - s.started >= 3 then
+
+        s.skip[best] = true
+
+        stop()
+    end
+end
+
+-- MAIN AUTO FARM
+
+local nextEventsCheck = 0
+
+local function tickClient()
+
+    local now = os.clock()
+
+    if now >= nextEventsCheck then
+
+        refreshEvents()
+
+        nextEventsCheck = now + 1
+    end
+
+    local char = me.Character
+
+    local root = char
+        and char:FindFirstChild("HumanoidRootPart")
+
+    local hum = char
+        and char:FindFirstChildOfClass("Humanoid")
+
+    -- XỬ LÝ HỒI SINH
+
+    if not root
+        or not hum
+        or hum.Health <= 0
+        or previous ~= hum then
+
+        stop()
+
+        previous = hum
+        s = nil
+        watered = nil
+        queued = nil
+
+        if not root or not hum or hum.Health <= 0 then
+
+            status(
+                "Task",
+                "Chờ nhân vật, Humanoid và HumanoidRootPart"
+            )
+
+            return
+        end
+    end
+
+    if waiting > now then
+        return
+    end
+
+    if waiting > 0 then
+
+        waiting = 0
+        queued = nil
+        retry = now + 15
+    end
+
+    local issue
+
+    -- QUÉT SPROUT
+
+    if not bus then
+
+        map, issue = scan()
+
+        updated = now
+    end
+
+    if not map or now - updated > 3 then
+
+        status(
+            "Task",
+            issue
+            or "V2 • Chờ dữ liệu field và Sprout từ server"
+        )
+
+        return stop()
+    end
+
+    if queued then
+
+        return hop("loot", queued)
+    end
+
+    if watered and not inside(watered, root.Position) then
+
+        watered = nil
+    end
+
+    -- NHẶT TOKEN KHI SPROUT VỠ
+
+    if s and s.popped then
+
+        if inside(s.item.field, root.Position) then
+
+            return loot(root, now)
+        end
+
+        stop()
+
+        s = nil
+    end
+
+    -- TÌM SPROUT GẦN NHẤT
+
+    local best, score, found
+
+    for _, item in ipairs(map.items) do
+
+        if s and item.uid == s.item.uid then
+
+            found = item
+        end
+
+        if (blocked[item.uid] or 0) <= now then
+
+            local d = inside(item.field, root.Position)
+                and 0
+                or (root.Position - item.pos).Magnitude
+
+            if not score or d < score then
+
+                best = item
+                score = d
+            end
+        end
+    end
+
+    -- KIỂM TRA SPROUT ĐÃ VỠ CHƯA
+
+    if s and not found then
+
+        stop()
+
+        if not map.complete then
+
+            status(
+                "Task",
+                "Có Sprout chưa xác định được field"
+            )
+
+            return
+        end
+
+        if s.seen and inside(s.item.field, root.Position) then
+
+            s.popped = now
+
+            return loot(root, now)
+        end
+
+        s = nil
+    end
+
+    -- TÌM FIELD MỚI
+
+    if not s then
+
+        if not best then
+
+            if not map.complete then
+
+                status(
+                    "Task",
+                    "Có Sprout nằm ngoài vùng field đã nhận diện"
+                )
+
+            elseif #map.items == 0 then
+
+                status(
+                    "Task",
+                    "Đang chờ Sprout"
+                    .. (
+                        map.fields
+                        and (" • " .. map.fields .. " field")
+                        or " • V2"
+                    )
+                )
+
+            else
+
+                status(
+                    "Task",
+                    "Đang chờ thử lại đường đi"
+                )
+            end
+
+            if HOP_EMPTY
+                and canHop
+                and #map.items == 0 then
+
+                hop("empty")
+            end
+
+            return
+        end
+
+        s = {
+            item = best,
+            hum = hum,
+            tries = 0
+        }
+
+        print("[Sprout]", best.field.name)
+
+    elseif found then
+
+        s.item = found
+    end
+
+    local field = s.item.field
+
+    -- AUTO MOVE
+
+    if not inside(field, root.Position) then
+
+        status(
+            "Task",
+            "Đang đi đến " .. field.name
+        )
+
+        return travel(root, now)
+    end
+
+    stop()
+
+    s.tries = 0
+
+    -- AUTO SPRINKLER
+
+    if not watered or watered.name ~= field.name then
+
+        if not spray then
+
+            status(
+                "Task",
+                "Đã tới "
+                .. field.name
+                .. " • Chờ PlayerActivesCommand"
+            )
+
+            return
+        end
+
+        status(
+            "Task",
+            "Yêu cầu đặt vòi • " .. field.name
+        )
+
+        spray:FireServer({
+            Name = "Sprinkler Builder"
+        })
+
+        watered = field
+        s.ready = now + SPRAY_WAIT
+    end
+
+    -- LƯU TOKEN CŨ
+
+    if not s.seen then
+
+        s.seen = {}
+        s.skip = {}
+        s.nextFarm = now
+
+        for _, t in ipairs(tokens()) do
+
+            s.seen[t] = -math.huge
+        end
+    end
+
+    for _, t in ipairs(tokens()) do
+
+        s.seen[t] = s.seen[t] or now
+    end
+
+    -- AUTO TOOL COLLECT
+
+    if now >= (s.ready or 0)
+        and now >= s.nextFarm then
+
+        if not farm then
+
+            status(
+                "Task",
+                "Chưa có ToolCollect"
+            )
+
+            return
+        end
+
+        status(
+            "Task",
+            "Gửi ToolCollect • " .. field.name
+        )
+
+        farm:FireServer()
+
+        s.nextFarm = now + FARM_DELAY
+    end
+end
+
+-- DEBUG
+
+local function trace(err)
+
+    return debug.traceback(
+        tostring(err),
+        2
+    )
+end
+
+-- KHỞI ĐỘNG AUTO CLAIM HIVE
+
+task.spawn(function()
+
+    local ok, err = xpcall(autoClaim, trace)
+
+    if not ok then
+
+        status(
+            "Hive",
+            "Lỗi nhận tổ • Xem log Client"
+        )
+
+        message("HIVE_ERROR", err)
+    end
+end)
+
+-- KHỞI ĐỘNG AUTO FARM
+
+while true do
+
+    local ok, err = xpcall(tickClient, trace)
+
+    if not ok then
+
+        pcall(stop)
+
+        status(
+            "Task",
+            "Lỗi client • "
+            .. tostring(err):match("[^\n]+")
+        )
+
+        message("CLIENT_ERROR", err)
+
+        release()
+
+        break
+    end
+
+    task.wait(0.15)
 end
