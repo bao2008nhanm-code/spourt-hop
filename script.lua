@@ -517,7 +517,7 @@ hopBtn.Activated:Connect(function()
     end
     enabled = not enabled
     since = nil; retry = 0; emptyApiRetry = 0
-    hopState = enabled and "IDLE_SCAN" or "IDLE_SCAN"
+    hopState = "IDLE_SCAN"
     version += 1
     label(enabled and "Tìm Sprout" or "Hop tắt")
 end)
@@ -580,7 +580,6 @@ local function failHop(msg,result)
     label(full and "Đầy • Đổi server" or "Hop lỗi • 5s")
 end
 
--- Bắt ErrorPrompt 773 nếu UI lỗi bật lên
 errConn = GuiService.ErrorMessageChanged:Connect(function(msg)
     if not alive or not enabled then return end
     if tostring(msg):find("773",1,true) then
@@ -630,17 +629,6 @@ local function refreshFriendServers(now)
         end
         friendServers = nextMap
     end
-end
-
-local function usable(id)
-    if type(id)~="string" or id=="" then return end
-    local kl = id:lower()
-    if kl == here then return end
-    if BLOCK_FRIEND_SERVERS and friendServers[kl] then return end
-    local exp = visited[kl]
-    if exp and exp > os.time() then return end
-    if (failed[kl] or 0) > os.clock() then return end
-    return kl
 end
 
 local function getRequester()
@@ -698,42 +686,93 @@ local function shuffleList(list)
     return copy
 end
 
-local function pickUnvisited(list, getId)
-    for _,row in ipairs(list) do
-        local dest = usable(getId and getId(row) or row)
-        if dest then return dest end
+local function diagHop(apiCount, blockedFriends)
+    local visCount = 0
+    for _ in pairs(visited) do visCount += 1 end
+    warn(string.format(
+        "[HopDiag] api=%d cache=%d friendBlock=%d visited=%d state=%s",
+        apiCount or 0,
+        #serverCache,
+        blockedFriends or 0,
+        visCount,
+        tostring(hopState)
+    ))
+end
+
+local function countFriendBlocks(list)
+    if not BLOCK_FRIEND_SERVERS then return 0 end
+    local c = 0
+    for _, id in ipairs(list or {}) do
+        if type(id) == "string" and friendServers[id:lower()] then
+            c += 1
+        end
+    end
+    return c
+end
+
+local function pickUnvisited(list, getId, ignoreFailed)
+    for _, row in ipairs(list) do
+        local raw = getId and getId(row) or row
+        if type(raw) == "string" and raw ~= "" then
+            local kl = raw:lower()
+            if kl ~= here and not (BLOCK_FRIEND_SERVERS and friendServers[kl]) then
+                local exp = visited[kl]
+                local visOk = not exp or exp <= os.time()
+                local failOk = ignoreFailed or (failed[kl] or 0) <= os.clock()
+                if visOk and failOk then
+                    return kl
+                end
+            end
+        end
     end
 end
 
 local function choose()
     refreshFriendServers(os.clock())
     local api = fetchPublicServers()
+    local blocked = countFriendBlocks(api)
     if #api > 0 then
-        local dest = pickUnvisited(shuffleList(api))
-        if dest then return dest end
+        local shuffled = shuffleList(api)
+        local dest = pickUnvisited(shuffled, nil, false)
+        if dest then return dest, #api, blocked end
+        dest = pickUnvisited(shuffled, nil, true)
+        if dest then return dest, #api, blocked end
     end
-    return pickUnvisited(EXTRA)
+    local extraDest = pickUnvisited(EXTRA, nil, false) or pickUnvisited(EXTRA, nil, true)
+    return extraDest, #api, blocked
 end
 
--- Hook trước hop kiểu NovaHop: dừng di chuyển & xóa tween
 local function preHop()
     stop()
     watered = nil
 end
 
 local function tryHop(now)
-    if not enabled or s or not map or not map.complete or #map.items>0 then
+    if not enabled or s or not map or not map.complete or #map.items > 0 then
         since = nil
         return
     end
     since = since or now
     if now - since < EMPTY_WAIT then
-        label("Chờ "..math.ceil(EMPTY_WAIT-now+since).."s")
+        label("Chờ " .. math.ceil(EMPTY_WAIT - now + since) .. "s")
         return
     end
-    if waiting > 0 then return end
+
+    if waiting > 0 then
+        if now >= waiting then
+            failHop("Hết thời gian chờ chuyển server")
+        else
+            return
+        end
+    end
+
     if now < retry then
-        label(hopState=="RECOVER_773" and ("773 • "..math.ceil(retry-now).."s") or ("Chờ hop • "..math.ceil(retry-now).."s"))
+        if hopState == "HOPPING" then
+            hopState = "IDLE_SCAN"
+        end
+        label(hopState == "RECOVER_773"
+            and ("773 • " .. math.ceil(retry - now) .. "s")
+            or ("Chờ hop • " .. math.ceil(retry - now) .. "s"))
         return
     end
 
@@ -743,7 +782,7 @@ local function tryHop(now)
     if bus then
         if not serverEmpty then label("Chờ Server V2"); return end
         hopState = "HOPPING"
-        waiting, retry = now+25, now+25
+        waiting, retry = now + 25, now + 25
         markVisited(here, SERVER_COOLDOWN)
         queueScriptOnHop()
         bus:FireServer("empty")
@@ -751,41 +790,49 @@ local function tryHop(now)
     end
 
     local v = version
+    hopState = "IDLE_SCAN"
     label("Tìm server…")
-    local ok,dest = pcall(choose)
-    if not alive or not running or not enabled or v~=version then return end
+    local ok, dest, apiCount, blocked = pcall(choose)
+    if not alive or not running or not enabled or v ~= version then return end
 
     local fresh = scan()
-    if fresh and #fresh.items>0 then return foundSprout() end
+    if fresh and #fresh.items > 0 then return foundSprout() end
     if not fresh or not fresh.complete or s then since = nil; return end
     if not ok then
-        retry = now + 10
-        label("Lỗi API • 10s")
+        retry = now + 8
+        label("Lỗi API • 8s")
         return
     end
 
     if not dest then
+        diagHop(apiCount, blocked)
         serverCacheAt = 0
-        emptyApiRetry = now + 20
-        retry = now + 20
+        if (apiCount or 0) == 0 then
+            table.clear(visited)
+            if here ~= "" then visited[here] = os.time() + 60 end
+        end
+        emptyApiRetry = now + 15
+        retry = now + 15
         hopState = "IDLE_SCAN"
-        label("Không có server sạch • 20s")
+        label("Không có server sạch • 15s")
         return
     end
 
     emptyApiRetry = 0
     hopState = "HOPPING"
-    target, waiting = dest, now+22
-    retry = now+14
+    target, waiting = dest, now + 20
+    retry = now + 12
     markVisited(here, SERVER_COOLDOWN)
     markVisited(dest, SERVER_COOLDOWN)
     queueScriptOnHop()
     label("Đang chuyển…")
 
-    local sent,err = pcall(function()
+    local sent, err = pcall(function()
         TS:TeleportToPlaceInstance(game.PlaceId, dest, me)
     end)
-    if not sent and target==dest then failHop(err, "773") end
+    if not sent and target == dest then
+        failHop(err, "773")
+    end
 end
 
 --==================================================
@@ -903,12 +950,15 @@ local function tickClient()
         if not root or not hum or hum.Health<=0 then taskLine.Text = "Chờ hồi sinh…"; return end
     end
 
-    if waiting > now then
-        stop()
-        taskLine.Text = "Đang chuyển server…"
-        return
+    if waiting > 0 then
+        if now >= waiting then
+            failHop("Quá thời gian chờ")
+        else
+            stop()
+            taskLine.Text = "Đang chuyển server…"
+            return
+        end
     end
-    if waiting > 0 then failHop("Quá thời gian chờ") end
 
     hive(now)
 
