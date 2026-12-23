@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 300S TTL + 50P SCAN + 773 UNSTICK)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + 300S TTL + 15P SCAN + 773 UNSTICK)
 --==================================================
 
 -- CẤU HÌNH
@@ -8,9 +8,9 @@ local AUTO_NEXT = false
 local HOP_AFTER_POP = true
 local USE_FRIENDS = false   -- đặt false để tránh lặp server bạn bè; true thì chỉ làm fallback
 local SERVER_COOLDOWN = 300 -- giây: server đã join thì 300s sau mới được join lại
-local SERVER_CACHE_TTL = 45 -- giây: cache danh sách server công khai
-local SERVER_PAGES = 50     -- số trang tối đa khi quét public servers
-local AUTO_RUN_ON_HOP = true
+local SERVER_CACHE_TTL = 90 -- giây: cache danh sách server công khai
+local SERVER_PAGES = 15     -- giảm từ 50 xuống 15 để tránh 429 / treo luồng
+local AUTO_RUN_ON_HOP = false -- tắt tạm khi test hop để không chạy chồng sau lỗi
 local EXTRA = {}
 
 local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
@@ -30,16 +30,16 @@ local SPRAY_WAIT = 1
 local DROP_WINDOW = 10
 local LOOT_LIMIT = 40
 
-local TWEEN_SPEED = 60     -- studs/giây khi bay tới Sprout
-local MAX_TWEEN_DIST = 450 -- giới hạn quãng đường 1 nhịp tween
-local FLY_HEIGHT = 25      -- độ cao bay phía trên field
-local LOOT_SPEED = 60      -- WalkSpeed khi nhặt token
-local MAX_LOOT_DIST = 80   -- bỏ qua token quá xa tâm Sprout/field
-local FARM_SPEED = 30      -- WalkSpeed khi đi vòng farm
-local FARM_RADIUS = 9      -- bán kính đi vòng quanh Sprout
-local FIELD_MARGIN = 3     -- lùi vào trong mép field để tránh bị kẹt/giới hạn
-local STAND_DIST = 6       -- đứng cách tâm Sprout bao nhiêu studs
-local REACH = 12           -- trong khoảng này coi như đã tới nơi
+local TWEEN_SPEED = 60
+local MAX_TWEEN_DIST = 450
+local FLY_HEIGHT = 25
+local LOOT_SPEED = 60
+local MAX_LOOT_DIST = 80
+local FARM_SPEED = 30
+local FARM_RADIUS = 9
+local FIELD_MARGIN = 3
+local STAND_DIST = 6
+local REACH = 12
 
 -- BỘ LỌC TOKEN BỎ QUA
 local HONEY_TOKEN_IDS = {
@@ -640,7 +640,6 @@ local function queueScriptOnHop()
     end
     local q = getQueueTeleport()
     if not q then
-        warn("[AutoSprout] Executor không hỗ trợ queue_on_teleport (hãy bật Auto-Execute của executor nếu cần)")
         return false
     end
 
@@ -661,34 +660,27 @@ local function queueScriptOnHop()
         end
         if type(src) == "string" and #src >= 50 then
             local fn, err = loadstring(src)
-            if fn then
-                fn()
-            else
-                warn("[AutoSprout] Auto-run loadstring lỗi:", err)
-            end
-        else
-            warn("[AutoSprout] Auto-run không tải được script")
+            if fn then fn() else warn("[AutoSprout] Auto-run loadstring lỗi:", err) end
         end
     ]], SCRIPT_URL)
 
-    local ok, err = pcall(q, payload)
+    local ok = pcall(q, payload)
     if ok then
         queuedForTeleport = true
-        print("[AutoSprout] Đã queue auto-run")
         return true
     end
-    warn("[AutoSprout] Queue teleport lỗi:", err)
     return false
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 300S + 50P SCAN + SHUFFLE + 773 UNSTICK)
+-- AUTO HOP (COOLDOWN 300S + 15P SCAN + SHUFFLE + 773 UNSTICK)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
+local emptyApiRetry = 0
 local here = game.JobId:lower()
 local failed,ready = {},true
-local visited = {} -- [jobIdLower] = expireTimestamp (os.time())
+local visited = {}
 local streak773 = 0
 local serverCache, serverCacheAt = {}, 0
 
@@ -709,21 +701,6 @@ local function loadVisited()
         end
     end
 
-    local ok, data = pcall(function()
-        return me:GetJoinData()
-    end)
-    local td = ok and data and data.TeleportData
-    if type(td) == "table" and type(td.visited) == "table" then
-        for k, exp in pairs(td.visited) do
-            if type(exp) == "number" and exp > now then
-                local kl = tostring(k):lower()
-                if (merged[kl] or 0) < exp then
-                    merged[kl] = exp
-                end
-            end
-        end
-    end
-
     if here ~= "" then
         merged[here] = now + SERVER_COOLDOWN
     end
@@ -739,8 +716,7 @@ local function markVisited(id, ttl)
     local kl = id:lower()
     local exp = os.time() + (ttl or SERVER_COOLDOWN)
     visited[kl] = exp
-    local g = getStore()
-    g[kl] = exp
+    getStore()[kl] = exp
 end
 
 ready = here ~= ""
@@ -758,7 +734,7 @@ label(ready and "Tìm Sprout" or "Thiếu JobId")
 hopBtn.Activated:Connect(function()
     if not ready then return end
     if waiting > 0 then
-        waiting, target, retry = 0, nil, 0
+        waiting, target, retry, emptyApiRetry = 0, nil, 0, 0
         queuedForTeleport = false
         enabled = true
         since = nil
@@ -768,7 +744,7 @@ hopBtn.Activated:Connect(function()
     end
     enabled = not enabled
     since = nil
-    retry = 0
+    retry, emptyApiRetry = 0, 0
     version = version+1
     label(enabled and "Tìm Sprout" or "Hop tắt")
 end)
@@ -844,7 +820,7 @@ if bus then
             map,serverEmpty,stamp = a,b,os.clock()
             if map and #map.items>0 then foundSprout() end
         elseif kind=="leaving" then
-            waiting = os.clock()+40
+            waiting = os.clock()+25
             markVisited(here, SERVER_COOLDOWN)
             queueScriptOnHop()
         elseif kind=="result" then
@@ -902,12 +878,14 @@ local function fetchPublicServers()
             return req({ Url = url, Method = "GET" })
         end)
         if not ok or not res or type(res.Body) ~= "string" then
+            warn("[Hop] API lỗi/chặn:", res and res.StatusCode, res)
             break
         end
         local decodedOk, data = pcall(function()
             return HttpService:JSONDecode(res.Body)
         end)
         if not decodedOk or type(data) ~= "table" or type(data.data) ~= "table" then
+            warn("[Hop] JSON lỗi/429:", string.sub(res.Body, 1, 120))
             break
         end
         for _, srv in ipairs(data.data) do
@@ -936,9 +914,7 @@ end
 
 local function shuffleList(list)
     local copy = table.create(#list)
-    for i, v in ipairs(list) do
-        copy[i] = v
-    end
+    for i, v in ipairs(list) do copy[i] = v end
     for i = #copy, 2, -1 do
         local j = math.random(1, i)
         copy[i], copy[j] = copy[j], copy[i]
@@ -950,9 +926,7 @@ local function pickUnvisitedFromList(list, getId)
     for _, row in ipairs(list) do
         local rawId = getId and getId(row) or row
         local dest = usable(rawId)
-        if dest then
-            return dest
-        end
+        if dest then return dest end
     end
     return nil
 end
@@ -962,8 +936,7 @@ local candidates,refreshAt = {},0
 local function choose()
     local apiServers = fetchPublicServers()
     if #apiServers > 0 then
-        local pool = shuffleList(apiServers)
-        local dest = pickUnvisitedFromList(pool)
+        local dest = pickUnvisitedFromList(shuffleList(apiServers))
         if dest then return dest end
     end
 
@@ -983,8 +956,7 @@ local function choose()
             end
         end
         if #friendPool > 0 then
-            friendPool = shuffleList(friendPool)
-            local friendDest = pickUnvisitedFromList(friendPool, function(row) return row.GameId end)
+            local friendDest = pickUnvisitedFromList(shuffleList(friendPool), function(row) return row.GameId end)
             if friendDest then return friendDest end
         end
     end
@@ -1002,11 +974,16 @@ local function tryHop(now)
         label("Chờ "..math.ceil(EMPTY_WAIT-now+since).."s")
         return
     end
-    if now<retry or waiting>0 then return end
+    if waiting>0 then return end
+    if now<retry then
+        label("Chờ hop • "..math.ceil(retry-now).."s")
+        return
+    end
 
     if bus then
         if not serverEmpty then label("Chờ Server V2"); return end
-        waiting = now+45
+        waiting = now+25
+        retry = now+25
         label("Tìm server…")
         markVisited(here, SERVER_COOLDOWN)
         queueScriptOnHop()
@@ -1022,35 +999,41 @@ local function tryHop(now)
     local fresh = scan()
     if fresh and #fresh.items>0 then return foundSprout() end
     if not fresh or not fresh.complete or s then since = nil; return end
-    if not ok then return failHop(dest) end
-
-    if not me.Character or not lastHum or lastHum.Parent~=me.Character or lastHum.Health<=0 then
+    if not ok then
+        retry = now + 10
+        label("Lỗi API • 10s")
+        warn("[Hop] choose() lỗi:", dest)
         return
     end
 
     if not dest then
+        if now < emptyApiRetry then
+            retry = emptyApiRetry
+            label("Chờ API • "..math.ceil(emptyApiRetry - now).."s")
+            return
+        end
+        emptyApiRetry = now + 15
+        retry = now + 15
+        waiting = now + 10
         target = nil
-        waiting = now+12
-        retry = now+12
         markVisited(here, SERVER_COOLDOWN)
         queueScriptOnHop()
         label("Hop ngẫu nhiên…")
 
         local sent,err = pcall(function()
-            if type(TS.TeleportAsync) == "function" then
-                TS:TeleportAsync(game.PlaceId, { me })
-            else
-                TS:Teleport(game.PlaceId, me)
-            end
+            TS:Teleport(game.PlaceId, me)
         end)
         if not sent then
             waiting = 0
-            failHop(err, "773")
+            label("773/Chặn • 15s")
+            warn("[Hop] Teleport lỗi:", err)
         end
         return
     end
 
-    target,waiting = dest,os.clock()+25
+    emptyApiRetry = 0
+    target,waiting = dest, now+20
+    retry = now+12
     markVisited(here, SERVER_COOLDOWN)
     markVisited(dest, SERVER_COOLDOWN)
     queueScriptOnHop()
