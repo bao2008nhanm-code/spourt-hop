@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 300S TTL + 30P SCAN + 773 GUARD)
+-- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + AUTO RUN + 300S TTL + 50P SCAN + 773 GUARD)
 --==================================================
 
 -- CẤU HÌNH
@@ -9,7 +9,7 @@ local HOP_AFTER_POP = true
 local USE_FRIENDS = false   -- đặt false để tránh lặp server bạn bè; true thì chỉ làm fallback
 local SERVER_COOLDOWN = 300 -- giây: server đã join thì 300s sau mới được join lại
 local SERVER_CACHE_TTL = 45 -- giây: cache danh sách server công khai
-local SERVER_PAGES = 30     -- số trang tối đa khi quét public servers
+local SERVER_PAGES = 50     -- số trang tối đa khi quét public servers
 local AUTO_RUN_ON_HOP = true
 local EXTRA = {}
 
@@ -682,7 +682,7 @@ local function queueScriptOnHop()
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 300S + 30P SCAN + SHUFFLE + 773 GUARD)
+-- AUTO HOP (COOLDOWN 300S + 50P SCAN + SHUFFLE + 773 GUARD)
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local waiting,retry,target = 0,0,nil
@@ -902,7 +902,7 @@ local function fetchPublicServers()
         if cursor == "" then
             break
         end
-        task.wait(0.15)
+        task.wait(0.25)
     end
 
     if #collected > 0 then
