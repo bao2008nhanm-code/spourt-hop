@@ -1,16 +1,17 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.4 (NO HONEY TOKEN / TREAT + BOUNDED HOP + 300S TTL + 15P SCAN + 773 UNSTICK)
+-- AUTOSPROUT MOBILE V3.5 (SPROUT HOP NOVA-STYLE + 773 RECOVERY + NO FRIEND SERVER)
 --==================================================
 
 -- CẤU HÌNH
 local AUTO_START = true
 local AUTO_NEXT = false
 local HOP_AFTER_POP = true
-local USE_FRIENDS = false   -- đặt false để tránh lặp server bạn bè; true thì chỉ làm fallback
-local SERVER_COOLDOWN = 300 -- giây: server đã join thì 300s sau mới được join lại
-local SERVER_CACHE_TTL = 90 -- giây: cache danh sách server công khai
-local SERVER_PAGES = 15     -- giảm từ 50 xuống 15 để tránh 429 / treo luồng
-local AUTO_RUN_ON_HOP = false -- tắt tạm khi test hop để không chạy chồng sau lỗi
+local USE_FRIENDS = false          -- luôn false để không ưu tiên server bạn bè
+local BLOCK_FRIEND_SERVERS = true  -- chặn JobId đang có bạn bè
+local SERVER_COOLDOWN = 300
+local SERVER_CACHE_TTL = 90
+local SERVER_PAGES = 15
+local AUTO_RUN_ON_HOP = false
 local EXTRA = {}
 
 local SCRIPT_URL = "https://raw.githubusercontent.com/bao2008nhanm-code/spourt-hop/refs/heads/main/script.lua"
@@ -19,12 +20,13 @@ local SKIP_HONEY_TOKEN = true
 local SKIP_TREAT = true
 local DEBUG_LOG_TOKENS = false
 
-local EMPTY_WAIT = 1
+local EMPTY_WAIT = 1.5
 local FULL_WAIT = 0.5
 local FULL_SKIP = 120
 local HOP_COOLDOWN = 12
 local TELEPORT_773_SKIP = 300
-local TELEPORT_773_WAIT = 18
+local RECOVER_773_BASE = 16
+local RECOVER_773_MAX = 40
 local FARM_DELAY = 0.5
 local SPRAY_WAIT = 1
 local DROP_WINDOW = 10
@@ -42,17 +44,13 @@ local STAND_DIST = 6
 local REACH = 12
 
 -- BỘ LỌC TOKEN BỎ QUA
-local HONEY_TOKEN_IDS = {
-    ["1472135114"] = true,
-}
-
-local TREAT_TOKEN_IDS = {
-    ["2028574353"] = true,
-}
+local HONEY_TOKEN_IDS = { ["1472135114"] = true }
+local TREAT_TOKEN_IDS = { ["2028574353"] = true }
 
 -- SERVICES
 local TS = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
 local me = game:GetService("Players").LocalPlayer
 local rs = game:GetService("ReplicatedStorage")
 local input = game:GetService("UserInputService")
@@ -85,9 +83,7 @@ local mint = rgb(111,235,188)
 
 local function new(class,parent,properties)
     local o = Instance.new(class)
-    for k,v in pairs(properties) do
-        o[k] = v
-    end
+    for k,v in pairs(properties) do o[k] = v end
     o.Parent = parent
     return o
 end
@@ -103,61 +99,30 @@ local gui = new("ScreenGui",pg,{
     ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
 })
 
-local area = new("Frame",gui,{
-    BackgroundTransparency = 1,
-    Active = false,
-    Size = UDim2.fromScale(1,1)
-})
-
-local card = new("Frame",area,{
-    Name = "Panel",
-    BackgroundColor3 = ink,
-    BorderSizePixel = 0,
-    Active = true
-})
+local area = new("Frame",gui,{ BackgroundTransparency = 1, Active = false, Size = UDim2.fromScale(1,1) })
+local card = new("Frame",area,{ Name = "Panel", BackgroundColor3 = ink, BorderSizePixel = 0, Active = true })
 round(card,17)
 new("UIStroke",card,{ Color = slate, Thickness = 1.5 })
 local scale = new("UIScale",card,{ Scale = 1 })
-
-local body = new("Frame",card,{
-    Name = "Body",
-    BackgroundTransparency = 1,
-    Position = box(0,52),
-    Size = box(306,176)
-})
+local body = new("Frame",card,{ Name = "Body", BackgroundTransparency = 1, Position = box(0,52), Size = box(306,176) })
 
 local function text(parent,name,x,y,w,h,str,sz,color,bg)
     local o = new(bg and "TextButton" or "TextLabel",parent,{
-        Name = name,
-        Position = box(x,y),
-        Size = box(w,h),
-        Text = str,
-        BackgroundTransparency = bg and 0 or 1,
-        BackgroundColor3 = bg or ink,
-        Font = Enum.Font.GothamBold,
-        TextSize = sz,
-        TextColor3 = color,
-        TextWrapped = true,
-        BorderSizePixel = 0,
-        TextXAlignment = bg
-            and Enum.TextXAlignment.Center
-            or Enum.TextXAlignment.Left
+        Name = name, Position = box(x,y), Size = box(w,h), Text = str,
+        BackgroundTransparency = bg and 0 or 1, BackgroundColor3 = bg or ink,
+        Font = Enum.Font.GothamBold, TextSize = sz, TextColor3 = color,
+        TextWrapped = true, BorderSizePixel = 0,
+        TextXAlignment = bg and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
     })
-    if bg then
-        round(o,12)
-    end
+    if bg then round(o,12) end
     return o
 end
 
-local bar = text(card,"Drag",12,1,236,50,"     AutoSprout V3.4",16,gold)
-
+local bar = text(card,"Drag",12,1,236,50,"     NovaSprout Hop",16,gold)
 for i=0,5 do
     round(new("Frame",bar,{
-        Size = box(3,3),
-        Position = box(3+(i%2)*6, 17+math.floor(i/2)*6),
-        BorderSizePixel = 0,
-        BackgroundColor3 = gold,
-        Active = false
+        Size = box(3,3), Position = box(3+(i%2)*6, 17+math.floor(i/2)*6),
+        BorderSizePixel = 0, BackgroundColor3 = gold, Active = false
     }),2)
 end
 bar.Active = true
@@ -177,14 +142,10 @@ local finger,origin,x0,y0
 
 local function layout()
     local a = area.AbsoluteSize
-    if a.X<1 or a.Y<1 then
-        return
-    end
-
+    if a.X<1 or a.Y<1 then return end
     local w = mini and 202 or 306
     local h = mini and 52 or 228
     local k = math.max(0.01, math.min(1, (a.X-12)/w, (a.Y-12)/h))
-
     scale.Scale = k
     card.Size = box(w,h)
     x = math.clamp(x, 6, math.max(6,a.X-w*k-6))
@@ -197,86 +158,49 @@ local function layout()
 end
 
 local T = Enum.UserInputType
-
 bar.InputBegan:Connect(function(i)
-    if finger then
-        return
-    end
+    if finger then return end
     if i.UserInputType==T.Touch or i.UserInputType==T.MouseButton1 then
-        finger = i
-        origin = i.Position
-        x0 = x
-        y0 = y
+        finger, origin, x0, y0 = i, i.Position, x, y
     end
 end)
-
 local changed = input.InputChanged:Connect(function(i)
-    if not finger then
-        return
-    end
+    if not finger then return end
     local mouse = finger.UserInputType==T.MouseButton1
     if i==finger or (mouse and i.UserInputType==T.MouseMovement) then
-        x = x0+i.Position.X-origin.X
-        y = y0+i.Position.Y-origin.Y
+        x, y = x0+i.Position.X-origin.X, y0+i.Position.Y-origin.Y
         layout()
     end
 end)
-
 local ended = input.InputEnded:Connect(function(i)
-    if i==finger or i.UserInputType==T.MouseButton1 then
-        finger = nil
-    end
+    if i==finger or i.UserInputType==T.MouseButton1 then finger = nil end
 end)
-
-local blur = input.WindowFocusReleased:Connect(function()
-    finger = nil
-end)
-
-area:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-    finger = nil
-    layout()
-end)
-
-fold.Activated:Connect(function()
-    finger = nil
-    mini = not mini
-    layout()
-end)
-
+local blur = input.WindowFocusReleased:Connect(function() finger = nil end)
+area:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() finger = nil; layout() end)
+fold.Activated:Connect(function() finger = nil; mini = not mini; layout() end)
 layout()
-print("[AutoSprout] Đã tạo GUI")
 
 --==================================================
--- DI CHUYỂN (TWEEN CÓ GIỚI HẠN + ĐI BỘ)
+-- DI CHUYỂN
 --==================================================
 local running = AUTO_START
 local owns = false
 local s,watered,lastHum
 local since,version = nil,0
-
-local tween,tweenRoot
-local walker,oldSpeed
+local tween,tweenRoot,walker,oldSpeed
 
 local function cancelTween()
-    if tween then
-        tween:Cancel()
-        tween = nil
-    end
-    if tweenRoot then
-        tweenRoot.AssemblyLinearVelocity = Vector3.zero
-        tweenRoot = nil
-    end
+    if tween then tween:Cancel(); tween = nil end
+    if tweenRoot then tweenRoot.AssemblyLinearVelocity = Vector3.zero; tweenRoot = nil end
 end
 
 local function clampToField(f,p,extraY)
     local v = f.cf:PointToObjectSpace(p)
     local mx = math.max(0, f.size.X/2 - FIELD_MARGIN)
     local mz = math.max(0, f.size.Z/2 - FIELD_MARGIN)
-    local yMin = -f.size.Y/2 + 2
-    local yMax = f.size.Y/2 + (extraY or 6)
     return f.cf:PointToWorldSpace(Vector3.new(
         math.clamp(v.X, -mx, mx),
-        math.clamp(v.Y, yMin, yMax),
+        math.clamp(v.Y, -f.size.Y/2 + 2, f.size.Y/2 + (extraY or 6)),
         math.clamp(v.Z, -mz, mz)
     ))
 end
@@ -285,90 +209,62 @@ local function tweenTo(root,goal)
     cancelTween()
     local delta = goal - root.Position
     local dist = delta.Magnitude
-    if dist < 0.5 then
-        return
-    end
-    if dist > MAX_TWEEN_DIST then
-        goal = root.Position + delta.Unit * MAX_TWEEN_DIST
-        dist = MAX_TWEEN_DIST
-    end
-    local duration = math.max(0.05, dist / TWEEN_SPEED)
+    if dist < 0.5 then return end
+    if dist > MAX_TWEEN_DIST then goal = root.Position + delta.Unit * MAX_TWEEN_DIST; dist = MAX_TWEEN_DIST end
     tweenRoot = root
-    tween = TweenService:Create(
-        root,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear),
-        { CFrame = CFrame.new(goal) * root.CFrame.Rotation }
-    )
+    tween = TweenService:Create(root, TweenInfo.new(math.max(0.05, dist/TWEEN_SPEED), Enum.EasingStyle.Linear), { CFrame = CFrame.new(goal) * root.CFrame.Rotation })
     tween:Play()
 end
 
 local function stop()
     cancelTween()
     if walker then
-        if walker.Parent then
-            walker:Move(Vector3.zero)
-            walker.WalkSpeed = oldSpeed
-        end
+        if walker.Parent then walker:Move(Vector3.zero); walker.WalkSpeed = oldSpeed end
         walker = nil
     end
-    if s then
-        s.token = nil
-    end
+    if s then s.token = nil end
 end
 
 local function walk(hum,goal,speed)
-    if walker~=hum then
-        walker = hum
-        oldSpeed = hum.WalkSpeed
-    end
+    if walker~=hum then walker, oldSpeed = hum, hum.WalkSpeed end
     hum.WalkSpeed = speed or LOOT_SPEED
     hum:MoveTo(goal)
 end
 
 --==================================================
--- TỰ ĐỘNG KHỞI ĐỘNG
+-- KHỞI ĐỘNG & DỌN DẸP
 --==================================================
 local function showRun()
     pause.Text = running and "Tạm dừng" or "Tiếp tục"
     pause.BackgroundColor3 = running and gold or mint
     bar.TextColor3 = running and gold or muted
-    if not running then
-        taskLine.Text = "Đã tạm dừng"
-    end
+    if not running then taskLine.Text = "Đã tạm dừng" end
 end
 
 pause.Activated:Connect(function()
     running = not running
     stop()
     since = nil
-    version = version+1
+    version += 1
     showRun()
 end)
-
 showRun()
 
 local alive = true
-local inbox
+local inbox, errConn
 
 gui.Destroying:Connect(function()
     alive = false
     stop()
-    changed:Disconnect()
-    ended:Disconnect()
-    blur:Disconnect()
-    if inbox then
-        inbox:Disconnect()
-    end
-    if owns then
-        me:SetAttribute("AutoSproutV2Running",nil)
-    end
+    changed:Disconnect(); ended:Disconnect(); blur:Disconnect()
+    if inbox then inbox:Disconnect() end
+    if errConn then errConn:Disconnect() end
+    if owns then me:SetAttribute("AutoSproutV2Running", nil) end
 end)
 
 if script then
     script.Destroying:Connect(function()
-        if gui.Parent then
-            gui:Destroy()
-        end
+        if gui.Parent then gui:Destroy() end
     end)
 end
 
@@ -377,152 +273,92 @@ if not game:IsLoaded() then
     game.Loaded:Wait()
 end
 
---==================================================
--- SERVER V2 NẾU ĐÃ CÀI
---==================================================
-local bus = rs:WaitForChild("AutoSproutV2",4)
-
-if not alive or not gui.Parent then
-    return
-end
+local bus = rs:WaitForChild("AutoSproutV2", 4)
+if not alive or not gui.Parent then return end
 
 local function fail(msg)
     info.Text = "AutoSprout • Đã dừng"
     taskLine.Text = msg
     hiveLine.Text = "Kiểm tra Output / Client"
-    pause.Visible = false
-    hopBtn.Visible = false
+    pause.Visible = false; hopBtn.Visible = false
     warn("[AutoSprout] "..msg)
 end
 
 if bus then
-    if not bus:IsA("RemoteEvent") then
-        return fail("AutoSproutV2 sai loại")
-    end
+    if not bus:IsA("RemoteEvent") then return fail("AutoSproutV2 sai loại") end
     local deadline = os.clock()+10
-    while me:GetAttribute("AutoSproutEnabled")==nil and os.clock()<deadline do
-        task.wait(0.2)
-    end
-    if me:GetAttribute("AutoSproutEnabled")~=true then
-        return fail("Server V2 chưa cấp quyền test")
-    end
+    while me:GetAttribute("AutoSproutEnabled")==nil and os.clock()<deadline do task.wait(0.2) end
+    if me:GetAttribute("AutoSproutEnabled")~=true then return fail("Server V2 chưa cấp quyền test") end
 end
 
-if not alive or not gui.Parent then
-    return
-end
-
-if me:GetAttribute("AutoSproutV2Running") then
-    return fail("Đang chạy bản AutoSprout khác")
-end
-
-me:SetAttribute("AutoSproutV2Running",true)
+if not alive or not gui.Parent then return end
+if me:GetAttribute("AutoSproutV2Running") then return fail("Đang chạy bản AutoSprout khác") end
+me:SetAttribute("AutoSproutV2Running", true)
 owns = true
 
 --==================================================
--- REMOTE EVENTS
+-- REMOTE & LỌC TOKEN
 --==================================================
 local function event(name)
     local f = rs:FindFirstChild("Events")
     local r = f and f:FindFirstChild(name)
-    if r and r:IsA("RemoteEvent") then
-        return r
-    end
+    if r and r:IsA("RemoteEvent") then return r end
 end
 
 local function read(o,k)
     local v = o:GetAttribute(k)
-    if v~=nil then
-        return v,true
-    end
+    if v~=nil then return v,true end
     local obj = o:FindFirstChild(k,true)
-    if obj and obj:IsA("ValueBase") then
-        return obj.Value,true
-    end
+    if obj and obj:IsA("ValueBase") then return obj.Value,true end
     return nil,false
 end
 
---==================================================
--- LỌC TOKEN (BỎ QUA HONEY TOKEN & TREAT)
---==================================================
 local loggedTokens = setmetatable({}, { __mode = "k" })
-
-local function extractAssetId(tex)
-    if type(tex) ~= "string" then
-        return nil
-    end
-    return tex:match("%d+")
-end
-
 local function getTokenTexture(token)
     local front = token:FindFirstChild("FrontDecal")
-    if front and front:IsA("Decal") and front.Texture ~= "" then
-        return front.Texture
-    end
+    if front and front:IsA("Decal") and front.Texture ~= "" then return front.Texture end
     local back = token:FindFirstChild("BackDecal")
-    if back and back:IsA("Decal") and back.Texture ~= "" then
-        return back.Texture
-    end
+    if back and back:IsA("Decal") and back.Texture ~= "" then return back.Texture end
     for _, desc in ipairs(token:GetDescendants()) do
-        if (desc:IsA("Decal") or desc:IsA("Texture")) and desc.Texture ~= "" then
-            return desc.Texture
-        elseif (desc:IsA("ImageLabel") or desc:IsA("ImageButton")) and desc.Image ~= "" then
-            return desc.Image
-        end
+        if (desc:IsA("Decal") or desc:IsA("Texture")) and desc.Texture ~= "" then return desc.Texture
+        elseif (desc:IsA("ImageLabel") or desc:IsA("ImageButton")) and desc.Image ~= "" then return desc.Image end
     end
-    return nil
 end
 
 local function isIgnoredToken(token)
-    if not token or not token.Parent then
-        return true
-    end
+    if not token or not token.Parent then return true end
     local tex = getTokenTexture(token)
-    local assetId = extractAssetId(tex)
+    local assetId = type(tex)=="string" and tex:match("%d+") or nil
     local attrName = tostring(read(token,"TokenName") or read(token,"Name") or read(token,"Type") or ""):lower()
-    local fullName = (token.Name .. " " .. attrName):lower()
-
+    local fullName = (token.Name.." "..attrName):lower()
     if DEBUG_LOG_TOKENS and not loggedTokens[token] then
         loggedTokens[token] = true
-        print(string.format("[TokenDebug] Name=%s | Attr=%s | AssetId=%s | Tex=%s", token.Name, attrName, tostring(assetId), tostring(tex)))
+        print(string.format("[TokenDebug] %s | %s | %s", token.Name, attrName, tostring(assetId)))
     end
-
-    if SKIP_HONEY_TOKEN and ((assetId and HONEY_TOKEN_IDS[assetId]) or (fullName:find("honey",1,true) and not fullName:find("honeysuckle",1,true))) then
-        return true
-    end
-    if SKIP_TREAT and ((assetId and TREAT_TOKEN_IDS[assetId]) or (fullName:find("treat",1,true) and not fullName:find("startreat",1,true))) then
-        return true
-    end
+    if SKIP_HONEY_TOKEN and ((assetId and HONEY_TOKEN_IDS[assetId]) or (fullName:find("honey",1,true) and not fullName:find("honeysuckle",1,true))) then return true end
+    if SKIP_TREAT and ((assetId and TREAT_TOKEN_IDS[assetId]) or (fullName:find("treat",1,true) and not fullName:find("startreat",1,true))) then return true end
     return false
 end
 
 --==================================================
--- AUTO CLAIM HIVE
+-- AUTO CLAIM HIVE & SCAN SPROUT
 --==================================================
 local keys = {"Owner","OwnerId","OwnerUserId","ClaimedBy","Claimed","IsClaimed"}
 local blank = { [""]=true, ["0"]=true, ["nil"]=true, none=true, empty=true }
-
 local function state(h)
     local known,busy,other = false,false,false
     for _,key in ipairs(keys) do
         local v,ok = read(h,key)
         if ok then
             known = true
-            if v==me or v==me.Name or tostring(v)==tostring(me.UserId) then
-                return "mine"
-            end
-            if v==true then
-                busy = true
-            elseif v~=false and not blank[tostring(v):lower()] then
-                other = true
-            end
+            if v==me or v==me.Name or tostring(v)==tostring(me.UserId) then return "mine" end
+            if v==true then busy = true elseif v~=false and not blank[tostring(v):lower()] then other = true end
         end
     end
     return other and "other" or busy and "busy" or known and "free" or "unknown"
 end
 
 local tried,pending,sentAt,nextHive = {},nil,0,0
-
 local function hive(now)
     if now<nextHive then return end
     nextHive = now+0.5
@@ -531,38 +367,21 @@ local function hive(now)
     local best,id
     for _,h in ipairs(f:GetChildren()) do
         local st = state(h)
-        if st=="mine" then
-            hiveLine.Text = "Tổ • "..h.Name
-            pending = nil
-            nextHive = now+3
-            return
+        if st=="mine" then hiveLine.Text = "Tổ • "..h.Name; pending = nil; nextHive = now+3; return
         elseif st=="free" then
             local n = tonumber(read(h,"HiveId") or h.Name:match("%d+"))
-            if n and n>0 and n%1==0 and not tried[n] and (not id or n<id) then
-                best,id = h,n
-            end
+            if n and n>0 and n%1==0 and not tried[n] and (not id or n<id) then best,id = h,n end
         end
     end
-    if pending and (not pending.Parent or state(pending)=="other" or now-sentAt>=6) then
-        pending = nil
-    end
+    if pending and (not pending.Parent or state(pending)=="other" or now-sentAt>=6) then pending = nil end
     local r = event("ClaimHive")
     if pending then
         if now-sentAt>=5 then hiveLine.Text = "Chưa xác nhận tổ "..pending.Name end
-    elseif not r then
-        hiveLine.Text = "Thiếu ClaimHive"
-    elseif best then
-        pending,tried[id],sentAt = best,true,now
-        hiveLine.Text = "Đã yêu cầu tổ "..id
-        r:FireServer(id)
-    else
-        hiveLine.Text = "Chưa thấy tổ trống có ID"
-    end
+    elseif not r then hiveLine.Text = "Thiếu ClaimHive"
+    elseif best then pending,tried[id],sentAt = best,true,now; hiveLine.Text = "Đã yêu cầu tổ "..id; r:FireServer(id)
+    else hiveLine.Text = "Chưa thấy tổ trống có ID" end
 end
 
---==================================================
--- TÌM SPROUT VÀ FIELD
---==================================================
 local function pos(o)
     if o:IsA("BasePart") then return o.Position end
     if o:IsA("Model") then return o:GetPivot().Position end
@@ -571,9 +390,7 @@ end
 local function inside(f,p)
     if not p then return false end
     local v = f.cf:PointToObjectSpace(p)
-    return math.abs(v.X)<=f.size.X/2
-        and math.abs(v.Z)<=f.size.Z/2
-        and math.abs(v.Y)<=f.size.Y/2+12
+    return math.abs(v.X)<=f.size.X/2 and math.abs(v.Z)<=f.size.Z/2 and math.abs(v.Y)<=f.size.Y/2+12
 end
 
 local function scan()
@@ -599,8 +416,7 @@ local function scan()
             for _,f in ipairs(fields) do
                 if inside(f,p) then
                     table.insert(items,{ uid = o, pos = p, field = f, source = read(o,"SproutId") })
-                    found = true
-                    break
+                    found = true; break
                 end
             end
             if not found then complete = false end
@@ -610,109 +426,66 @@ local function scan()
 end
 
 --==================================================
--- AUTO RUN ON TELEPORT (QUEUE ON TELEPORT)
+-- QUEUE ON TELEPORT
 --==================================================
 local queuedForTeleport = false
-
 local function getQueueTeleport()
-    local env = (type(getgenv) == "function" and getgenv()) or _G
-    local candidates = {
-        queue_on_teleport,
-        queueonteleport,
-        queueteleport,
-        env and env.queue_on_teleport,
-        env and env.queueonteleport,
-        syn and syn.queue_on_teleport,
-        fluxus and fluxus.queue_on_teleport,
-        krnl and krnl.queue_on_teleport,
-    }
-    for _, fn in ipairs(candidates) do
-        if type(fn) == "function" then
-            return fn
-        end
-    end
-    return nil
+    local env = (type(getgenv)=="function" and getgenv()) or _G
+    local list = { queue_on_teleport, queueonteleport, queueteleport, env and env.queue_on_teleport, env and env.queueonteleport, syn and syn.queue_on_teleport }
+    for _,fn in ipairs(list) do if type(fn)=="function" then return fn end end
 end
 
 local function queueScriptOnHop()
-    if not AUTO_RUN_ON_HOP or queuedForTeleport then
-        return false
-    end
+    if not AUTO_RUN_ON_HOP or queuedForTeleport then return false end
     local q = getQueueTeleport()
-    if not q then
-        return false
-    end
-
+    if not q then return false end
     local payload = string.format([[
         repeat task.wait() until game:IsLoaded()
         task.wait(1.5)
-        local url = %q
-        local src
-        local ok = pcall(function()
-            src = game:HttpGet(url)
-        end)
-        if (not ok or type(src) ~= "string" or #src < 50) then
-            local req = (syn and syn.request) or (http and http.request) or request
-            if req then
-                local r = req({ Url = url, Method = "GET" })
-                src = r and r.Body
-            end
-        end
-        if type(src) == "string" and #src >= 50 then
-            local fn, err = loadstring(src)
-            if fn then fn() else warn("[AutoSprout] Auto-run loadstring lỗi:", err) end
-        end
+        local ok,src = pcall(function() return game:HttpGet(%q) end)
+        if type(src)=="string" and #src>=50 then local fn = loadstring(src); if fn then fn() end end
     ]], SCRIPT_URL)
-
     local ok = pcall(q, payload)
-    if ok then
-        queuedForTeleport = true
-        return true
-    end
+    if ok then queuedForTeleport = true; return true end
     return false
 end
 
 --==================================================
--- AUTO HOP (COOLDOWN 300S + 15P SCAN + SHUFFLE + 773 UNSTICK)
+-- NOVA-STYLE SPROUT HOP STATE MACHINE
+-- IDLE_SCAN -> PRE_HOP -> HOPPING -> RECOVER_773
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
-local waiting,retry,target = 0,0,nil
-local emptyApiRetry = 0
+local hopState = "IDLE_SCAN"
+local waiting,retry,target,emptyApiRetry = 0,0,nil,0
 local here = game.JobId:lower()
 local failed,ready = {},true
 local visited = {}
+local friendServers = {}
+local candidates,refreshAt = {},0
 local streak773 = 0
 local serverCache, serverCacheAt = {}, 0
 
 local function getStore()
-    local g = (type(getgenv) == "function" and getgenv()) or _G
+    local g = (type(getgenv)=="function" and getgenv()) or _G
     g.__AutoSproutVisited = g.__AutoSproutVisited or {}
     return g.__AutoSproutVisited
 end
 
 local function loadVisited()
     local now = os.time()
-    local mem = getStore()
     local merged = {}
-
-    for k, exp in pairs(mem) do
-        if type(exp) == "number" and exp > now then
-            merged[tostring(k):lower()] = exp
-        end
+    for k,exp in pairs(getStore()) do
+        if type(exp)=="number" and exp>now then merged[tostring(k):lower()] = exp end
     end
-
-    if here ~= "" then
-        merged[here] = now + SERVER_COOLDOWN
-    end
-
+    if here ~= "" then merged[here] = now + SERVER_COOLDOWN end
     visited = merged
     local g = getStore()
     for k in pairs(g) do g[k] = nil end
-    for k, exp in pairs(merged) do g[k] = exp end
+    for k,exp in pairs(merged) do g[k] = exp end
 end
 
-local function markVisited(id, ttl)
-    if type(id) ~= "string" or id == "" then return end
+local function markVisited(id,ttl)
+    if type(id)~="string" or id=="" then return end
     local kl = id:lower()
     local exp = os.time() + (ttl or SERVER_COOLDOWN)
     visited[kl] = exp
@@ -720,9 +493,7 @@ local function markVisited(id, ttl)
 end
 
 ready = here ~= ""
-if ready then
-    loadVisited()
-end
+if ready then loadVisited() end
 
 local enabled = ready
 local function label(str)
@@ -733,24 +504,27 @@ label(ready and "Tìm Sprout" or "Thiếu JobId")
 
 hopBtn.Activated:Connect(function()
     if not ready then return end
-    if waiting > 0 then
+    if hopState == "HOPPING" or hopState == "RECOVER_773" or waiting > 0 then
         waiting, target, retry, emptyApiRetry = 0, nil, 0, 0
+        streak773 = 0
         queuedForTeleport = false
+        hopState = "IDLE_SCAN"
         enabled = true
         since = nil
-        version = version + 1
+        version += 1
         label("Tìm Sprout")
         return
     end
     enabled = not enabled
-    since = nil
-    retry, emptyApiRetry = 0, 0
-    version = version+1
+    since = nil; retry = 0; emptyApiRetry = 0
+    hopState = enabled and "IDLE_SCAN" or "IDLE_SCAN"
+    version += 1
     label(enabled and "Tìm Sprout" or "Hop tắt")
 end)
 
 local function foundSprout()
     since = nil
+    hopState = "IDLE_SCAN"
     if enabled then
         enabled = AUTO_NEXT
         label("Đã thấy Sprout")
@@ -767,12 +541,9 @@ end
 local function isRestricted773(result,msg)
     local r = tostring(result or ""):lower()
     local t = tostring(msg or ""):lower()
-    return r:find("773",1,true) ~= nil
-        or t:find("773",1,true) ~= nil
-        or r:find("flooded",1,true) ~= nil
-        or r:find("unauthorized",1,true) ~= nil
-        or t:find("restricted",1,true) ~= nil
-        or t:find("flooded",1,true) ~= nil
+    return r:find("773",1,true)~=nil or t:find("773",1,true)~=nil
+        or r:find("flooded",1,true)~=nil or r:find("unauthorized",1,true)~=nil
+        or t:find("restricted",1,true)~=nil or t:find("flooded",1,true)~=nil
 end
 
 local function failHop(msg,result)
@@ -781,38 +552,42 @@ local function failHop(msg,result)
     local restricted = isRestricted773(result,msg)
 
     if target then
-        if full then
-            failed[target] = now + FULL_SKIP
-        elseif restricted then
-            failed[target] = now + TELEPORT_773_SKIP
-        else
-            failed[target] = now + 60
-        end
+        failed[target] = now + (full and FULL_SKIP or (restricted and TELEPORT_773_SKIP or 60))
     end
 
-    target,waiting = nil,0
+    target, waiting = nil, 0
     queuedForTeleport = false
     since = nil
 
     if restricted then
         streak773 += 1
         serverCacheAt = 0
-        local waitSec = math.min(35, 10 + streak773 * 5)
+        local waitSec = math.min(RECOVER_773_MAX, RECOVER_773_BASE + (streak773 - 1) * 8)
         retry = now + waitSec
+        hopState = "RECOVER_773"
         if streak773 >= 3 then
             table.clear(failed)
             streak773 = 0
         end
-        label("773 • Hop lại "..waitSec.."s")
-        warn("[Hop] 773 -> thử lại sau "..waitSec.."s:", msg)
+        label("773 • "..waitSec.."s")
+        warn("[Hop] 773 recovery "..waitSec.."s:", msg)
         return
     end
 
     streak773 = 0
+    hopState = "IDLE_SCAN"
     retry = now + (full and FULL_WAIT or 5)
     label(full and "Đầy • Đổi server" or "Hop lỗi • 5s")
-    if not full then warn("[Hop]",result,msg) end
 end
+
+-- Bắt ErrorPrompt 773 nếu UI lỗi bật lên
+errConn = GuiService.ErrorMessageChanged:Connect(function(msg)
+    if not alive or not enabled then return end
+    if tostring(msg):find("773",1,true) then
+        pcall(function() GuiService:ClearError() end)
+        failHop(msg, "773")
+    end
+end)
 
 if bus then
     inbox = bus.OnClientEvent:Connect(function(kind,a,b)
@@ -820,12 +595,14 @@ if bus then
             map,serverEmpty,stamp = a,b,os.clock()
             if map and #map.items>0 then foundSprout() end
         elseif kind=="leaving" then
+            hopState = "HOPPING"
             waiting = os.clock()+25
             markVisited(here, SERVER_COOLDOWN)
             queueScriptOnHop()
         elseif kind=="result" then
             waiting,retry = 0,os.clock()+(b or HOP_COOLDOWN)
             queuedForTeleport = false
+            hopState = "IDLE_SCAN"
             local status = { none="Chưa có đích", failed="Thử server khác", cooldown="Đang chờ", full="Đầy • Đổi server" }
             if enabled then label(status[a] or tostring(a)) end
         end
@@ -839,10 +616,27 @@ else
     end)
 end
 
+local function refreshFriendServers(now)
+    if not BLOCK_FRIEND_SERVERS or now < refreshAt then return end
+    refreshAt = now + 15
+    local ok,res = pcall(function() return me:GetFriendsInUniverseAsync() end)
+    if ok and type(res)=="table" then
+        candidates = res
+        local nextMap = {}
+        for _,row in ipairs(res) do
+            if tonumber(row.PlaceId)==game.PlaceId and type(row.GameId)=="string" and row.GameId~="" then
+                nextMap[row.GameId:lower()] = true
+            end
+        end
+        friendServers = nextMap
+    end
+end
+
 local function usable(id)
     if type(id)~="string" or id=="" then return end
     local kl = id:lower()
     if kl == here then return end
+    if BLOCK_FRIEND_SERVERS and friendServers[kl] then return end
     local exp = visited[kl]
     if exp and exp > os.time() then return end
     if (failed[kl] or 0) > os.clock() then return end
@@ -850,11 +644,10 @@ local function usable(id)
 end
 
 local function getRequester()
-    if type(request) == "function" then return request end
-    if http and type(http.request) == "function" then return http.request end
-    if syn and type(syn.request) == "function" then return syn.request end
-    if fluxus and type(fluxus.request) == "function" then return fluxus.request end
-    return nil
+    if type(request)=="function" then return request end
+    if http and type(http.request)=="function" then return http.request end
+    if syn and type(syn.request)=="function" then return syn.request end
+    if fluxus and type(fluxus.request)=="function" then return fluxus.request end
 end
 
 local function fetchPublicServers()
@@ -862,106 +655,70 @@ local function fetchPublicServers()
         return serverCache
     end
     local req = getRequester()
-    if not req then
-        return {}
-    end
+    if not req then return {} end
 
-    local collected = {}
-    local cursor = ""
+    local collected, cursor = {}, ""
     for _ = 1, SERVER_PAGES do
         local url = string.format(
             "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
             game.PlaceId,
             cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
         )
-        local ok, res = pcall(function()
-            return req({ Url = url, Method = "GET" })
-        end)
-        if not ok or not res or type(res.Body) ~= "string" then
-            warn("[Hop] API lỗi/chặn:", res and res.StatusCode, res)
-            break
-        end
-        local decodedOk, data = pcall(function()
-            return HttpService:JSONDecode(res.Body)
-        end)
-        if not decodedOk or type(data) ~= "table" or type(data.data) ~= "table" then
-            warn("[Hop] JSON lỗi/429:", string.sub(res.Body, 1, 120))
-            break
-        end
-        for _, srv in ipairs(data.data) do
-            if type(srv) == "table" and type(srv.id) == "string" then
+        local ok,res = pcall(function() return req({ Url = url, Method = "GET" }) end)
+        if not ok or not res or type(res.Body)~="string" then break end
+        local dOk,data = pcall(function() return HttpService:JSONDecode(res.Body) end)
+        if not dOk or type(data)~="table" or type(data.data)~="table" then break end
+        for _,srv in ipairs(data.data) do
+            if type(srv)=="table" and type(srv.id)=="string" then
                 local playing = tonumber(srv.playing) or 0
                 local maxPlayers = tonumber(srv.maxPlayers) or 0
-                local okCount = (maxPlayers == 0) or (playing >= 3 and playing < maxPlayers)
-                if okCount then
+                if (maxPlayers==0) or (playing>=3 and playing<maxPlayers) then
                     table.insert(collected, srv.id)
                 end
             end
         end
-        cursor = type(data.nextPageCursor) == "string" and data.nextPageCursor or ""
-        if cursor == "" then
-            break
-        end
+        cursor = type(data.nextPageCursor)=="string" and data.nextPageCursor or ""
+        if cursor == "" then break end
         task.wait(0.25)
     end
 
     if #collected > 0 then
-        serverCache = collected
-        serverCacheAt = os.clock()
+        serverCache, serverCacheAt = collected, os.clock()
     end
     return serverCache
 end
 
 local function shuffleList(list)
     local copy = table.create(#list)
-    for i, v in ipairs(list) do copy[i] = v end
+    for i,v in ipairs(list) do copy[i] = v end
     for i = #copy, 2, -1 do
-        local j = math.random(1, i)
+        local j = math.random(1,i)
         copy[i], copy[j] = copy[j], copy[i]
     end
     return copy
 end
 
-local function pickUnvisitedFromList(list, getId)
-    for _, row in ipairs(list) do
-        local rawId = getId and getId(row) or row
-        local dest = usable(rawId)
+local function pickUnvisited(list, getId)
+    for _,row in ipairs(list) do
+        local dest = usable(getId and getId(row) or row)
         if dest then return dest end
     end
-    return nil
 end
 
-local candidates,refreshAt = {},0
-
 local function choose()
-    local apiServers = fetchPublicServers()
-    if #apiServers > 0 then
-        local dest = pickUnvisitedFromList(shuffleList(apiServers))
+    refreshFriendServers(os.clock())
+    local api = fetchPublicServers()
+    if #api > 0 then
+        local dest = pickUnvisited(shuffleList(api))
         if dest then return dest end
     end
+    return pickUnvisited(EXTRA)
+end
 
-    local extraDest = pickUnvisitedFromList(EXTRA)
-    if extraDest then return extraDest end
-
-    if USE_FRIENDS then
-        if os.clock()>=refreshAt then
-            local ok,res = pcall(function() return me:GetFriendsInUniverseAsync() end)
-            if ok and type(res)=="table" then candidates = res end
-            refreshAt = os.clock()+10
-        end
-        local friendPool = {}
-        for _,row in ipairs(candidates) do
-            if tonumber(row.PlaceId)==game.PlaceId then
-                table.insert(friendPool, row)
-            end
-        end
-        if #friendPool > 0 then
-            local friendDest = pickUnvisitedFromList(shuffleList(friendPool), function(row) return row.GameId end)
-            if friendDest then return friendDest end
-        end
-    end
-
-    return nil
+-- Hook trước hop kiểu NovaHop: dừng di chuyển & xóa tween
+local function preHop()
+    stop()
+    watered = nil
 end
 
 local function tryHop(now)
@@ -970,21 +727,23 @@ local function tryHop(now)
         return
     end
     since = since or now
-    if now-since<EMPTY_WAIT then
+    if now - since < EMPTY_WAIT then
         label("Chờ "..math.ceil(EMPTY_WAIT-now+since).."s")
         return
     end
-    if waiting>0 then return end
-    if now<retry then
-        label("Chờ hop • "..math.ceil(retry-now).."s")
+    if waiting > 0 then return end
+    if now < retry then
+        label(hopState=="RECOVER_773" and ("773 • "..math.ceil(retry-now).."s") or ("Chờ hop • "..math.ceil(retry-now).."s"))
         return
     end
 
+    hopState = "PRE_HOP"
+    preHop()
+
     if bus then
         if not serverEmpty then label("Chờ Server V2"); return end
-        waiting = now+25
-        retry = now+25
-        label("Tìm server…")
+        hopState = "HOPPING"
+        waiting, retry = now+25, now+25
         markVisited(here, SERVER_COOLDOWN)
         queueScriptOnHop()
         bus:FireServer("empty")
@@ -1002,171 +761,102 @@ local function tryHop(now)
     if not ok then
         retry = now + 10
         label("Lỗi API • 10s")
-        warn("[Hop] choose() lỗi:", dest)
         return
     end
 
     if not dest then
-        if now < emptyApiRetry then
-            retry = emptyApiRetry
-            label("Chờ API • "..math.ceil(emptyApiRetry - now).."s")
-            return
-        end
-        emptyApiRetry = now + 15
-        retry = now + 15
-        waiting = now + 10
-        target = nil
-        markVisited(here, SERVER_COOLDOWN)
-        queueScriptOnHop()
-        label("Hop ngẫu nhiên…")
-
-        local sent,err = pcall(function()
-            TS:Teleport(game.PlaceId, me)
-        end)
-        if not sent then
-            waiting = 0
-            label("773/Chặn • 15s")
-            warn("[Hop] Teleport lỗi:", err)
-        end
+        serverCacheAt = 0
+        emptyApiRetry = now + 20
+        retry = now + 20
+        hopState = "IDLE_SCAN"
+        label("Không có server sạch • 20s")
         return
     end
 
     emptyApiRetry = 0
-    target,waiting = dest, now+20
-    retry = now+12
+    hopState = "HOPPING"
+    target, waiting = dest, now+22
+    retry = now+14
     markVisited(here, SERVER_COOLDOWN)
     markVisited(dest, SERVER_COOLDOWN)
     queueScriptOnHop()
     label("Đang chuyển…")
 
     local sent,err = pcall(function()
-        TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
+        TS:TeleportToPlaceInstance(game.PlaceId, dest, me)
     end)
     if not sent and target==dest then failHop(err, "773") end
 end
 
 --==================================================
--- TWEEN ĐẾN SPROUT (CÓ GIỚI HẠN TRONG FIELD)
+-- TRAVEL, LOOT & FARM
 --==================================================
 local function nearSprout(root,item)
     local d = item.pos-root.Position
-    return inside(item.field,root.Position)
-        and Vector3.new(d.X,0,d.Z).Magnitude<=REACH
+    return inside(item.field,root.Position) and Vector3.new(d.X,0,d.Z).Magnitude<=REACH
 end
 
 local function travel(root)
     if tween and tween.PlaybackState==Enum.PlaybackState.Playing then return end
     local f = s.item.field
-    local c = f.cf.Position
-    local sp = s.item.pos
-    local p = root.Position
-
+    local c, sp, p = f.cf.Position, s.item.pos, root.Position
     local dir = Vector3.new(c.X-sp.X,0,c.Z-sp.Z)
     dir = dir.Magnitude>0.1 and dir.Unit or Vector3.xAxis
     local stand = clampToField(f, Vector3.new(sp.X,c.Y+4,sp.Z) + dir*STAND_DIST, 4)
-
     local top = c.Y + f.size.Y/2 + FLY_HEIGHT
     local flat = Vector3.new(stand.X-p.X,0,stand.Z-p.Z).Magnitude
-
-    local goal
-    if flat<=3 then
-        goal = stand
-    elseif p.Y<top-2 then
-        goal = Vector3.new(p.X,top,p.Z)
-    else
-        goal = Vector3.new(stand.X,p.Y,stand.Z)
-    end
-
-    tweenTo(root,goal)
+    local goal = flat<=3 and stand or (p.Y<top-2 and Vector3.new(p.X,top,p.Z) or Vector3.new(stand.X,p.Y,stand.Z))
+    tweenTo(root, goal)
 end
 
---==================================================
--- AUTO LOOT TOKEN (CÓ GIỚI HẠN)
---==================================================
 local function tokens()
     local f = workspace:FindFirstChild("Collectibles") or workspace:FindFirstChild("Tokens")
-    return f and f:GetChildren() or {},f
+    return f and f:GetChildren() or {}, f
 end
 
 local function loot(root,now)
     local list,folder = tokens()
     taskLine.Text = folder and "Sprout đã vỡ • Nhặt token" or "Thiếu thư mục token"
-
     local best,goal,dist,lockedGoal
     for _,t in ipairs(list) do
-        if isIgnoredToken(t) then
-            s.skip[t] = true
-            continue
-        end
+        if isIgnoredToken(t) then s.skip[t] = true; continue end
         s.seen[t] = s.seen[t] or now
         local dt = s.seen[t]-s.popped
         local p = pos(t)
-
-        if p and not s.skip[t] and dt>=-0.5 and dt<=DROP_WINDOW and inside(s.item.field,p) then
-            if (p - s.item.pos).Magnitude <= MAX_LOOT_DIST then
-                local id = read(t,"SourceSproutId") or read(t,"SproutId")
-                if id==nil or s.item.source==nil or tostring(id)==tostring(s.item.source) then
-                    local clamped = clampToField(s.item.field, p, 2)
-                    local flat = Vector3.new(clamped.X-root.Position.X,0,clamped.Z-root.Position.Z).Magnitude
-                    if flat<=2 and math.abs(clamped.Y-root.Position.Y)<=6 then
-                        s.skip[t] = true
-                        continue
-                    end
-                    if t==s.token then lockedGoal = clamped end
-                    local d = (root.Position-clamped).Magnitude
-                    if not dist or d<dist then
-                        best,goal,dist = t,clamped,d
-                    end
-                end
+        if p and not s.skip[t] and dt>=-0.5 and dt<=DROP_WINDOW and inside(s.item.field,p) and (p-s.item.pos).Magnitude<=MAX_LOOT_DIST then
+            local id = read(t,"SourceSproutId") or read(t,"SproutId")
+            if id==nil or s.item.source==nil or tostring(id)==tostring(s.item.source) then
+                local clamped = clampToField(s.item.field, p, 2)
+                local flat = Vector3.new(clamped.X-root.Position.X,0,clamped.Z-root.Position.Z).Magnitude
+                if flat<=2 and math.abs(clamped.Y-root.Position.Y)<=6 then s.skip[t] = true; continue end
+                if t==s.token then lockedGoal = clamped end
+                local d = (root.Position-clamped).Magnitude
+                if not dist or d<dist then best,goal,dist = t,clamped,d end
             end
         end
     end
-
     if lockedGoal then best,goal = s.token,lockedGoal end
     local elapsed = now-s.popped
-
     if elapsed>=LOOT_LIMIT or (not best and elapsed>=DROP_WINDOW) then
-        stop()
-        s = nil
-        if HOP_AFTER_POP and ready then
-            enabled = true
-            since = nil
-            label("Tìm Sprout")
-        end
+        stop(); s = nil
+        if HOP_AFTER_POP and ready then enabled = true; since = nil; hopState = "IDLE_SCAN"; label("Tìm Sprout") end
     elseif best then
-        if s.token~=best then
-            cancelTween()
-            s.token,s.started = best,now
-        elseif now-s.started>=3 then
-            s.skip[best],s.token = true,nil
-            return
-        end
-        walk(s.hum,goal)
+        if s.token~=best then cancelTween(); s.token,s.started = best,now
+        elseif now-s.started>=3 then s.skip[best],s.token = true,nil; return end
+        walk(s.hum, goal)
     end
 end
 
---==================================================
--- FARM DI CHUYỂN (CÓ GIỚI HẠN TRONG FIELD)
---==================================================
 local function circle(root,now)
-    local f = s.item.field
-    local sp = s.item.pos
-    if not s.angle then
-        s.angle = math.atan2(root.Position.Z-sp.Z, root.Position.X-sp.X)
-        s.stepAt = 0
-    end
+    local f, sp = s.item.field, s.item.pos
+    if not s.angle then s.angle, s.stepAt = math.atan2(root.Position.Z-sp.Z, root.Position.X-sp.X), 0 end
     local reached = s.goal and Vector3.new(s.goal.X-root.Position.X,0,s.goal.Z-root.Position.Z).Magnitude<=3
     if not s.goal or reached or now-s.stepAt>=1.5 then
         s.angle += math.pi/4
-        local raw = Vector3.new(
-            sp.X + math.cos(s.angle)*FARM_RADIUS,
-            root.Position.Y,
-            sp.Z + math.sin(s.angle)*FARM_RADIUS
-        )
-        s.goal = clampToField(f, raw, 2)
+        s.goal = clampToField(f, Vector3.new(sp.X+math.cos(s.angle)*FARM_RADIUS, root.Position.Y, sp.Z+math.sin(s.angle)*FARM_RADIUS), 2)
         s.stepAt = now
     end
-    walk(s.hum,s.goal,FARM_SPEED)
+    walk(s.hum, s.goal, FARM_SPEED)
 end
 
 local function farmMove(root,now)
@@ -1177,20 +867,12 @@ local function farmMove(root,now)
             return
         end
         local p = pos(t)
-        if p and inside(f,p) and (p - s.item.pos).Magnitude <= MAX_LOOT_DIST then
-            return clampToField(f, p, 2)
-        end
+        if p and inside(f,p) and (p-s.item.pos).Magnitude<=MAX_LOOT_DIST then return clampToField(f,p,2) end
     end
-
     local goal = ok(s.farmToken)
-    if goal then
-        local flat = Vector3.new(goal.X-root.Position.X,0,goal.Z-root.Position.Z).Magnitude
-        if flat<=2 or now-s.tokenAt>=3 then
-            s.skip[s.farmToken] = true
-            goal = nil
-        end
+    if goal and (Vector3.new(goal.X-root.Position.X,0,goal.Z-root.Position.Z).Magnitude<=2 or now-s.tokenAt>=3) then
+        s.skip[s.farmToken], goal = true, nil
     end
-
     if not goal then
         s.farmToken = nil
         local dist
@@ -1198,20 +880,12 @@ local function farmMove(root,now)
             local p = ok(t)
             if p then
                 local d = (p-root.Position).Magnitude
-                if not dist or d<dist then
-                    s.farmToken,goal,dist = t,p,d
-                end
+                if not dist or d<dist then s.farmToken,goal,dist = t,p,d end
             end
         end
         s.tokenAt = now
     end
-
-    if goal then
-        s.goal = nil
-        walk(s.hum,goal,LOOT_SPEED)
-    else
-        circle(root,now)
-    end
+    if goal then s.goal = nil; walk(s.hum, goal, LOOT_SPEED) else circle(root, now) end
 end
 
 --==================================================
@@ -1226,26 +900,20 @@ local function tickClient()
     if not root or not hum or hum.Health<=0 or hum~=lastHum then
         stop()
         lastHum,s,watered,since = hum,nil,nil,nil
-        if not root or not hum or hum.Health<=0 then
-            taskLine.Text = "Chờ hồi sinh…"
-            return
-        end
+        if not root or not hum or hum.Health<=0 then taskLine.Text = "Chờ hồi sinh…"; return end
     end
 
-    if waiting>now then
+    if waiting > now then
         stop()
         taskLine.Text = "Đang chuyển server…"
         return
     end
-    if waiting>0 then failHop("Quá thời gian chờ") end
+    if waiting > 0 then failHop("Quá thời gian chờ") end
 
     hive(now)
 
     local issue
-    if not bus then
-        map,issue = scan()
-        stamp = now
-    end
+    if not bus then map,issue = scan(); stamp = now end
     if not map or now-stamp>3 then
         since = nil
         info.Text = bus and "Server V2" or "Local"
@@ -1325,18 +993,13 @@ local function tickClient()
     if now>=(s.ready or 0) then farmMove(root,now) end
 end
 
---==================================================
--- KHỞI CHẠY
---==================================================
 while alive and gui.Parent do
     if running then
         local ok,err = pcall(tickClient)
         if not ok then
-            stop()
-            running = false
-            showRun()
+            stop(); running = false; showRun()
             taskLine.Text = "Lỗi • "..tostring(err)
-            warn("[AutoSprout]",err)
+            warn("[AutoSprout]", err)
         end
     end
     if s and s.popped then task.wait()
