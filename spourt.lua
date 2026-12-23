@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.2
+-- AUTOSPROUT MOBILE V3.3
 --==================================================
 
 -- CẤU HÌNH
@@ -16,9 +16,11 @@ local SPRAY_WAIT = 1
 local DROP_WINDOW = 3
 local LOOT_LIMIT = 20
 
-local TWEEN_SPEED = 60 -- studs/giây khi bay tới field
+local TWEEN_SPEED = 60 -- studs/giây khi bay tới Sprout
 local FLY_HEIGHT = 25  -- độ cao bay phía trên field
 local LOOT_SPEED = 60  -- WalkSpeed khi nhặt token
+local STAND_DIST = 6   -- đứng cách tâm Sprout bao nhiêu studs
+local REACH = 12       -- trong khoảng này coi như đã tới nơi
 
 -- SERVICES
 local TS = game:GetService("TeleportService")
@@ -118,7 +120,7 @@ local function text(parent,name,x,y,w,h,str,sz,color,bg)
     return o
 end
 
-local bar = text(card,"Drag",12,1,236,50,"     AutoSprout V3.2",16,gold)
+local bar = text(card,"Drag",12,1,236,50,"     AutoSprout V3.3",16,gold)
 
 for i=0,5 do
     round(new("Frame",bar,{
@@ -797,8 +799,14 @@ local function tryHop(now)
 end
 
 --==================================================
--- TWEEN ĐẾN FIELD: bay lên → bay ngang → hạ xuống
+-- TWEEN ĐẾN SPROUT: bay lên → bay ngang → hạ xuống
 --==================================================
+local function nearSprout(root,item)
+    local d = item.pos-root.Position
+    return inside(item.field,root.Position)
+        and Vector3.new(d.X,0,d.Z).Magnitude<=REACH
+end
+
 local function travel(root)
     if tween and tween.PlaybackState==Enum.PlaybackState.Playing then
         return
@@ -806,17 +814,24 @@ local function travel(root)
 
     local f = s.item.field
     local c = f.cf.Position
+    local sp = s.item.pos
     local p = root.Position
+
+    -- đứng lệch về phía tâm field để không kẹt vào Sprout hay ra ngoài field
+    local dir = Vector3.new(c.X-sp.X,0,c.Z-sp.Z)
+    dir = dir.Magnitude>0.1 and dir.Unit or Vector3.xAxis
+    local stand = Vector3.new(sp.X,c.Y+4,sp.Z)+dir*STAND_DIST
+
     local top = c.Y+f.size.Y/2+FLY_HEIGHT
-    local flat = Vector3.new(c.X-p.X,0,c.Z-p.Z).Magnitude
+    local flat = Vector3.new(stand.X-p.X,0,stand.Z-p.Z).Magnitude
 
     local goal
     if flat<=3 then
-        goal = c+Vector3.new(0,4,0)
+        goal = stand
     elseif p.Y<top-2 then
         goal = Vector3.new(p.X,top,p.Z)
     else
-        goal = Vector3.new(c.X,p.Y,c.Z)
+        goal = Vector3.new(stand.X,p.Y,stand.Z)
     end
 
     tweenTo(root,goal)
@@ -957,7 +972,7 @@ local function tickClient()
         foundSprout()
     end
 
-    if watered and not inside(watered,root.Position) then
+    if watered and not inside(watered.field,root.Position) then
         watered = nil
     end
 
@@ -1017,15 +1032,15 @@ local function tickClient()
 
     local f = s.item.field
 
-    if not inside(f,root.Position) then
+    if not nearSprout(root,s.item) then
         taskLine.Text = "Đang bay • "..f.name
         return travel(root)
     end
 
     stop()
 
-    -- AUTO SPRINKLER
-    if not watered or watered.name~=f.name then
+    -- AUTO SPRINKLER (đặt lại cho mỗi Sprout)
+    if not watered or watered.uid~=s.item.uid then
         local r = event("PlayerActivesCommand")
         if not r then
             taskLine.Text = "Thiếu PlayerActivesCommand"
@@ -1033,7 +1048,7 @@ local function tickClient()
         end
         taskLine.Text = "Đặt vòi • "..f.name
         r:FireServer({ Name = "Sprinkler Builder" })
-        watered = f
+        watered = { uid = s.item.uid, field = f }
         s.ready = now+SPRAY_WAIT
     end
 
