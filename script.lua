@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.5 (SPROUT HOP NOVA-STYLE + 773 RECOVERY + NO FRIEND SERVER)
+-- AUTOSPROUT MOBILE V3.5.1 | Giới hạn HTTP và lịch sử Hop trong phiên
 --==================================================
 
 -- CẤU HÌNH
@@ -8,9 +8,9 @@ local AUTO_NEXT = false
 local HOP_AFTER_POP = true
 local USE_FRIENDS = false          -- luôn false để không ưu tiên server bạn bè
 local BLOCK_FRIEND_SERVERS = true  -- chặn JobId đang có bạn bè
-local SERVER_COOLDOWN = 300
+local TARGET_PLACE_ID = 1537690962
 local SERVER_CACHE_TTL = 90
-local SERVER_PAGES = 15
+local HTTP_GAP = 15  -- giây tối thiểu giữa hai yêu cầu lấy danh sách
 local AUTO_RUN_ON_HOP = false
 local EXTRA = {}
 
@@ -467,50 +467,80 @@ local visited = {}
 local friendServers = {}
 local refreshAt = 0
 local streak773 = 0
-local serverCache, serverCacheAt = {}, -math.huge
+local serverCache = {}
 
-local function getStore()
-    local g = (type(getgenv)=="function" and getgenv()) or _G
-    g.__AutoSproutVisited = g.__AutoSproutVisited or {}
-    return g.__AutoSproutVisited
-end
-
-local function loadVisited()
-    local now = os.time()
-    local merged = {}
-    for k,exp in pairs(getStore()) do
-        if type(exp)=="number" and exp>now then merged[tostring(k):lower()] = exp end
+-- Lịch sử chỉ áp dụng cho người chơi và place này, trong cùng phiên Roblox.
+-- JobId đã vào không hết hạn theo thời gian. Lỗi tạm thời được lưu riêng.
+local historyError
+local session = (function()
+    local key = "AutoSprout_Hop_v351_"..tostring(TARGET_PLACE_ID).."_"..tostring(me.UserId)
+    local state = {
+        seen = {}, blocked = {}, page = {}, expires = 0, cursor = "",
+        nextAt = 0, strikes = 0, limited = false
+    }
+    local function clock()
+        return DateTime.now().UnixTimestampMillis / 1000
     end
-    if here ~= "" then merged[here] = now + SERVER_COOLDOWN end
-    visited = merged
-    local g = getStore()
-    for k in pairs(g) do g[k] = nil end
-    for k,exp in pairs(merged) do g[k] = exp end
-end
+    local function save()
+        if historyError then return false end
+        local ok,err = pcall(function() TS:SetTeleportSetting(key,state) end)
+        if not ok then
+            historyError = "Lỗi lưu lịch sử"
+            warn("[Hop]",historyError,err)
+        end
+        return ok
+    end
+    local function open()
+        if game.PlaceId~=TARGET_PLACE_ID then historyError="Sai PlaceId" return end
+        if here=="" then historyError="Thiếu JobId" return end
+        local ok,data = pcall(function() return TS:GetTeleportSetting(key) end)
+        if not ok or (data~=nil and (type(data)~="table" or type(data.seen)~="table")) then
+            historyError="Lỗi đọc lịch sử"
+            return
+        end
+        if data then
+            for k,default in pairs(state) do
+                if type(data[k])==type(default) then state[k]=data[k] end
+            end
+        end
+        local now=clock()
+        for id,t in pairs(state.blocked) do
+            if type(t)~="number" or t<=now then state.blocked[id]=nil end
+        end
+        -- Giữ lại các JobId của bản trước nếu chúng vẫn còn trong phiên.
+        local old=_G.__AutoSproutVisited
+        if type(old)=="table" then
+            for id,t in pairs(old) do
+                if type(id)=="string" and type(t)=="number" and t>os.time() then
+                    state.seen[id:lower()]=true
+                end
+            end
+        end
+        state.seen[here]=true
+        visited=state.seen
+        failed=state.blocked
+        serverCache=state.page
+        save()
+    end
+    open()
+    return {state=state, now=clock, save=save}
+end)()
 
-local function markVisited(id,ttl)
-    if type(id)~="string" or id=="" then return end
-    local kl = id:lower()
-    local exp = os.time() + (ttl or SERVER_COOLDOWN)
-    visited[kl] = exp
-    getStore()[kl] = exp
-end
-
-ready = here ~= ""
-if ready then loadVisited() end
+ready = historyError==nil
 
 local enabled = ready
 local function label(str)
     hopBtn.Text = str
     hopBtn.TextColor3 = enabled and mint or muted
 end
-label(ready and "Tìm Sprout" or "Thiếu JobId")
+label(ready and "Tìm Sprout" or historyError or "Thiếu JobId")
 
 -- Mỗi lượt tìm có một mã riêng. Kết quả cũ không được phép gửi lệnh chuyển.
 local function cancelLookup()
     local job = lookup
     lookup = nil
-    if job and job.thread and coroutine.status(job.thread) == "suspended" then
+    -- Đọc nốt phản hồi nếu yêu cầu đã gửi, để không mất thời hạn Retry-After.
+    if job and not job.receiving and job.thread and coroutine.status(job.thread) == "suspended" then
         pcall(task.cancel, job.thread)
     end
 end
@@ -533,6 +563,7 @@ hopBtn.Activated:Connect(function()
     since, lastHopNote = nil, nil
     version = version + 1
     if hopState ~= "RECOVER_773" then retry = 0 end
+    -- Thao tác trên nút không thay đổi hạn chờ API của cả phiên.
     label(enabled and "Tìm Sprout" or "Hop tắt")
 end)
 
@@ -567,7 +598,8 @@ local function failHop(msg,result)
     local full = isFull(result,msg)
     local restricted = not full and isRestricted773(result,msg)
     if target then
-        failed[target] = now + (full and FULL_SKIP or (restricted and TELEPORT_773_SKIP or 60))
+        failed[target] = session.now() + (full and FULL_SKIP or (restricted and TELEPORT_773_SKIP or 60))
+        session.save()
     end
     flight, target, waiting = nil, nil, 0
     queuedForTeleport = false
@@ -592,7 +624,6 @@ local function beginFlight(id,limit)
     local ticket = {}
     flight, target, waiting = ticket, id, os.clock() + limit
     hopState, lastHopNote = "HOPPING", nil
-    markVisited(here, SERVER_COOLDOWN)
     label("Đang chuyển…")
     task.delay(limit, function()
         if alive and flight == ticket and waiting > 0 then
@@ -663,115 +694,163 @@ local function getRequester()
     if fluxus and type(fluxus.request)=="function" then return fluxus.request end
 end
 
+-- Chỉ chọn JobId cụ thể. Không dùng ghép trận ngẫu nhiên khi hết đích.
 local function eligible(id)
     if type(id)~="string" or id=="" then return end
     local key = id:lower()
-    if key==here or (BLOCK_FRIEND_SERVERS and friendServers[key]) then return end
-    if (visited[key] or 0)>os.time() or (failed[key] or 0)>os.clock() then return end
+    if key==here or visited[key] or (BLOCK_FRIEND_SERVERS and friendServers[key]) then return end
+    if (failed[key] or 0)>session.now() then return end
     return key
 end
 
-local function fetchPublicServers(job)
-    if os.clock() - serverCacheAt < SERVER_CACHE_TTL and #serverCache > 0 then
-        return serverCache
+local function pickUnvisited(list)
+    local picked,n = nil,0
+    for _,id in ipairs(list) do
+        local candidate = eligible(id)
+        if candidate then
+            n=n+1
+            if math.random(n)==1 then picked=candidate end
+        end
     end
-    local req = getRequester()
-    if not req then return {}, "Thiếu nguồn server" end
+    return picked
+end
 
-    local collected, cursor, issue = {}, "", nil
-    for _ = 1, SERVER_PAGES do
-        if not current(job) then return {} end
-        local url = string.format(
-            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
-            game.PlaceId,
-            cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
-        )
-        local ok,res = pcall(function() return req({ Url = url, Method = "GET" }) end)
-        if not current(job) then return {} end
-        if not ok or type(res)~="table" or type(res.Body)~="string" then
-            issue = "Lỗi tải danh sách"
-            break
-        end
-        local code = tonumber(res.StatusCode)
-        if code and (code<200 or code>=300) then
-            issue = "HTTP "..tostring(code)
-            break
-        end
-        local dOk,data = pcall(function() return HttpService:JSONDecode(res.Body) end)
-        if not dOk or type(data)~="table" or type(data.data)~="table" then
-            issue = "Danh sách không hợp lệ"
-            break
-        end
-        local anyUsable = false
-        for _,srv in ipairs(data.data) do
-            if type(srv)=="table" and type(srv.id)=="string" then
-                local playing = tonumber(srv.playing) or 0
-                local maxPlayers = tonumber(srv.maxPlayers) or 0
-                if (maxPlayers==0) or (playing>=3 and playing<maxPlayers) then
-                    table.insert(collected, srv.id)
-                    if eligible(srv.id) then anyUsable = true end
+local function cachedDestination()
+    -- Khi bị giới hạn chỉ dùng lại danh sách tối đa 5 phút tuổi, vẫn lọc từng JobId.
+    local state,now=session.state,session.now()
+    local recent=state.expires>0 and now-state.expires+SERVER_CACHE_TTL<300
+    if state.expires>now or (state.limited and now<state.nextAt and recent) then
+        local dest=pickUnvisited(serverCache)
+        if dest then return dest end
+    end
+    return pickUnvisited(EXTRA)
+end
+
+-- Retry-After có thể là số giây hoặc ngày giờ GMT. Tên header không phân biệt hoa thường.
+local function retrySeconds(headers,now)
+    local delay = 0
+    for name,raw in pairs(type(headers)=="table" and headers or {}) do
+        local k=tostring(name):lower()
+        if k=="retry-after" or k=="x-ratelimit-reset" then
+            local value=tostring(type(raw)=="table" and raw[1] or raw)
+            local seconds=tonumber(value)
+            if not seconds and k=="retry-after" then
+                local d,m,y,h,i,s=value:match("(%d%d?)%s+(%a%a%a)%s+(%d%d%d%d)%s+(%d%d):(%d%d):(%d%d)%s+GMT")
+                local months={Jan=1,Feb=2,Mar=3,Apr=4,May=5,Jun=6,Jul=7,Aug=8,Sep=9,Oct=10,Nov=11,Dec=12}
+                if d and months[m] then
+                    local ok,t=pcall(function()
+                        return DateTime.fromUniversalTime(tonumber(y),months[m],tonumber(d),
+                            tonumber(h),tonumber(i),tonumber(s),0).UnixTimestamp
+                    end)
+                    if ok and type(t)=="number" then seconds=t-now end
                 end
             end
-        end
-        cursor = type(data.nextPageCursor)=="string" and data.nextPageCursor or ""
-        if anyUsable or cursor == "" then break end
-        task.wait(0.25)
-    end
-
-    if not current(job) then return {} end
-    serverCache, serverCacheAt = collected, os.clock()
-    return collected, issue
-end
-
-local function shuffleList(list)
-    local copy = table.create(#list)
-    for i,v in ipairs(list) do copy[i] = v end
-    for i = #copy, 2, -1 do
-        local j = math.random(1,i)
-        copy[i], copy[j] = copy[j], copy[i]
-    end
-    return copy
-end
-
-local function diagHop(apiCount, blockedFriends)
-    local visCount = 0
-    for _ in pairs(visited) do visCount += 1 end
-    warn(string.format(
-        "[HopDiag] api=%d cache=%d friendBlock=%d visited=%d state=%s",
-        apiCount or 0,
-        #serverCache,
-        blockedFriends or 0,
-        visCount,
-        tostring(hopState)
-    ))
-end
-
-local function countFriendBlocks(list)
-    if not BLOCK_FRIEND_SERVERS then return 0 end
-    local c = 0
-    for _, id in ipairs(list or {}) do
-        if type(id) == "string" and friendServers[id:lower()] then
-            c += 1
+            if seconds and seconds>=0 and seconds<math.huge then
+                delay=math.max(delay,math.ceil(seconds))
+            end
         end
     end
-    return c
+    return delay
 end
 
-local function pickUnvisited(list)
-    for _,id in ipairs(list) do
-        local key = eligible(id)
-        if key then return key end
+local function fetchPage(job)
+    local state = session.state
+    local now = session.now()
+    if now<state.nextAt then
+        return state.limited and "HTTP 429" or "Chờ API"
     end
+    local req=getRequester()
+    if not req then return "Thiếu nguồn server" end
+    local cursor=state.cursor
+    local url=string.format(
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100%s",
+        TARGET_PLACE_ID,
+        cursor~="" and ("&cursor="..HttpService:UrlEncode(cursor)) or ""
+    )
+
+    -- Ghi thời điểm trước khi gửi. Bật lại Hop không xóa thời gian chờ.
+    state.nextAt=now+HTTP_GAP
+    if not session.save() then return historyError end
+    job.receiving=true
+    local ok,res=pcall(function() return req({Url=url,Method="GET"}) end)
+    job.receiving=false
+    if not alive or not gui.Parent then return end
+    now=session.now()
+    local response=ok and type(res)=="table" and res or {}
+    local status=tonumber(response.StatusCode or response.Status)
+    local headers=response.Headers or response.headers
+    local errorText = (not ok or type(res)=="string") and tostring(res) or tostring(response.Status or "")
+    if status==429 or (not status and errorText:match("%f[%d]429%f[%D]")) then
+        state.strikes=math.min(state.strikes+1,5)
+        local wait=retrySeconds(headers,now)
+        if wait<=0 then wait=math.min(300,30*2^(state.strikes-1)) end
+        state.nextAt=math.max(state.nextAt,now+wait+1)
+        state.limited=true
+        session.save()
+        return "HTTP 429"
+    end
+    -- Một lượt tìm đã hủy chỉ được cập nhật hạn 429, không được chọn đích.
+    if not current(job) then return end
+    state.limited=false
+    local function stopPage(reason,delay)
+        state.nextAt=math.max(state.nextAt,now+delay)
+        session.save()
+        return reason
+    end
+    if status and (status<200 or status>=300) then
+        if status==400 and cursor~="" then state.cursor="" end
+        return stopPage("HTTP "..tostring(status), math.max(30,retrySeconds(headers,now)))
+    end
+    if type(response.Body)~="string" then return stopPage("Lỗi tải danh sách",30) end
+    local valid,body=pcall(function() return HttpService:JSONDecode(response.Body) end)
+    if not valid or type(body)~="table" or type(body.data)~="table" then
+        return stopPage("Danh sách không hợp lệ",30)
+    end
+
+    local page,unique={},{}
+    for _,row in ipairs(body.data) do
+        if type(row)=="table" and type(row.id)=="string" and row.id~="" then
+            local id=row.id:lower()
+            local players,capacity=tonumber(row.playing),tonumber(row.maxPlayers)
+            if players and capacity and players>=3 and players<capacity
+                and not unique[id] and id~=here and not visited[id] then
+                unique[id]=true
+                table.insert(page,id)
+            end
+        end
+    end
+    local nextCursor=type(body.nextPageCursor)=="string" and body.nextPageCursor or ""
+    state.cursor=nextCursor~=cursor and nextCursor or ""
+    state.strikes=0
+    serverCache=page
+    state.page=page
+    state.expires=now+SERVER_CACHE_TTL
+    if type(headers)=="table" then
+        for k,value in pairs(headers) do
+            if tostring(k):lower()=="x-ratelimit-remaining" and tonumber(value)==0 then
+                state.nextAt=math.max(state.nextAt,now+math.max(HTTP_GAP,retrySeconds(headers,now))+1)
+            end
+        end
+    end
+    session.save()
+    if #page==0 and state.cursor~="" then return "Chờ trang kế" end
 end
 
 local function choose(job)
+    if historyError then return nil,0,0,historyError end
     if not refreshFriendServers(job) then return nil,0,0,"Chờ danh sách bạn bè" end
     if not current(job) then return end
-    if #serverCache>0 and not pickUnvisited(serverCache) then serverCacheAt = -math.huge end
-    local api, issue = fetchPublicServers(job)
-    if not current(job) then return end
-    local dest = pickUnvisited(shuffleList(api)) or pickUnvisited(EXTRA)
-    return dest, #api, countFriendBlocks(api), issue
+    local dest = cachedDestination()
+    local note
+    if not dest then
+        -- Tối đa một trang mỗi lượt tìm. Giữ con trỏ để không đọc lại trang đầu.
+        note=fetchPage(job)
+        if not current(job) then return end
+        dest=cachedDestination()
+    end
+    local blocked=0
+    for _,id in ipairs(serverCache) do if friendServers[id] then blocked=blocked+1 end end
+    return dest,#serverCache,blocked,note
 end
 
 local function waitForLookup(note,delay)
@@ -829,6 +908,12 @@ local function sendHop(dest)
 end
 
 local function tryHop(now)
+    if historyError then
+        cancelLookup()
+        enabled,ready = false,false
+        label(historyError)
+        return
+    end
     if not enabled or s or not map or not map.complete or #map.items>0 then
         cancelLookup()
         since = nil
@@ -852,9 +937,17 @@ local function tryHop(now)
 
     local job = lookup
     if job and job.version~=version then cancelLookup() job = nil end
-    if not job then startLookup() return end
+    if not job then
+        local remaining=session.state.nextAt-session.now()
+        if remaining>0 and not cachedDestination() then
+            local note = session.state.limited and "HTTP 429" or "Chờ API"
+            label(note.." • "..math.ceil(remaining).."s")
+            return
+        end
+        startLookup()
+        return
+    end
     if now>=job.deadline then
-        serverCacheAt = -math.huge
         waitForLookup("Tìm quá hạn",5)
         return
     end
@@ -866,9 +959,11 @@ local function tryHop(now)
     lookup = nil
     local dest = eligible(job.dest)
     if not dest then
-        diagHop(job.count,job.blocked)
-        serverCacheAt = -math.huge
-        waitForLookup(job.issue or "Chưa có đích", job.issue=="HTTP 429" and 30 or 15)
+        local remaining=math.ceil(session.state.nextAt-session.now())
+        local delay=remaining>0 and remaining or HTTP_GAP
+        local note=job.issue or "Chưa có đích"
+        if session.state.limited and remaining>0 then note="HTTP 429" end
+        waitForLookup(note,delay)
         return
     end
     -- Xác nhận map và nhân vật lần cuối ngay trước khi chuyển.
@@ -876,6 +971,7 @@ local function tryHop(now)
     if fresh and #fresh.items>0 then return foundSprout() end
     if not fresh or not fresh.complete or s then since=nil return end
     if not me.Character or lastHum.Parent~=me.Character or lastHum.Health<=0 then return end
+    if not session.save() then label(historyError) return end
     sendHop(dest)
 end
 
