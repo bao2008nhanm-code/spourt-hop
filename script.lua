@@ -1,5 +1,5 @@
 --==================================================
--- AUTOSPROUT MOBILE V3.5.2 | Tự chạy sau Hop, mỗi người một phiên
+-- AUTOSPROUT MOBILE V3.5.3 | Lọc token, theo dõi mức tăng trong kho
 -- LocalScript trong StarterPlayer > StarterPlayerScripts của place thử nghiệm.
 -- Chỉ cài một bản. Không đặt thêm trong StarterCharacterScripts.
 -- Người vào bản thử nghiệm sẽ chạy client, trừ khi Server V2 từ chối quyền test.
@@ -22,6 +22,18 @@ local EXTRA = {}
 local SKIP_HONEY_TOKEN = true
 local SKIP_TREAT = true
 local DEBUG_LOG_TOKENS = false
+
+-- Nhấn Token để đổi chế độ. Hiếm và bốn loại quả/hạt được ưu tiên mặc định.
+-- Tên vật phẩm hoặc thuộc tính TokenName, ItemName, Type giúp phân loại.
+-- Nếu game chỉ có ảnh, thêm ID ảnh dạng chuỗi làm khóa trong TOKEN_TEXTURES.
+-- Ví dụ cú pháp cho ảnh dâu của bạn là ["ID_ANH_DAU"] = "Straw".
+-- Các giá trị hợp lệ là "Straw", "Blue", "Pine", "Sun", "Rare" và "Other".
+local TOKEN_TEXTURES = {}
+local RARE_ITEMS = {"Star Jelly","Star Treat","Magic Bean","Glitter","Mythic Egg",
+    "Diamond Egg","Star Egg","Gifted Diamond Egg","Super Smoothie","Turpentine"}
+-- Số đếm là tổng các lần tăng trong khi chạy, kể cả quà nhận ngoài Sprout.
+-- Đọc IntValue / NumberValue hoặc thuộc tính số theo tên đầy đủ của vật phẩm
+-- trên LocalPlayer.Inventory hoặc LocalPlayer. Không thấy dữ liệu thì hiển thị —.
 
 local EMPTY_WAIT = 1.5
 local FULL_WAIT = 0.5
@@ -215,22 +227,23 @@ local function runClient()
     --==================================================
     local x,y,mini = 12,12,false
     local finger,origin,x0,y0
+    local showingTokens,updatePage=false,nil
 
     local function layout()
         local a = area.AbsoluteSize
         if a.X<1 or a.Y<1 then return end
         local w = mini and 202 or 306
-        local h = mini and 52 or 228
+        local h = mini and 52 or (showingTokens and 276 or 228)
         local k = math.max(0.01, math.min(1, (a.X-12)/w, (a.Y-12)/h))
         scale.Scale = k
         card.Size = box(w,h)
         x = math.clamp(x, 6, math.max(6,a.X-w*k-6))
         y = math.clamp(y, 6, math.max(6,a.Y-h*k-6))
         card.Position = box(x,y)
-        bar.Size = box(w-66,50)
+        bar.Size = box((not mini and updatePage) and 166 or w-66,50)
         fold.Position = box(w-50,4)
         fold.Text = mini and "+" or "−"
-        body.Visible = not mini
+        if updatePage then updatePage() else body.Visible = not mini end
     end
 
     local T = Enum.UserInputType
@@ -375,6 +388,209 @@ local function runClient()
         return nil,false
     end
 
+    -- Bộ lọc và thống kê dùng chung GUI, vòng điều khiển và hàm dọn sự kiện.
+    local fruit = (function()
+        local F = {}
+        local names = {"Straw","Blue","Pine","Sun"}
+        local itemNames = {
+            Straw = {"Strawberry","Strawberries","Straw"},
+            Blue = {"Blueberry","Blueberries","Blue"},
+            Pine = {"Pineapple","Pineapples","Pine"},
+            Sun = {"Sunflower Seed","SunflowerSeed","Sunflower Seeds","SunflowerSeeds","Sun"},
+        }
+        local function norm(name)
+            if type(name)~="string" then return "" end
+            return (name:lower():gsub("[%s_%-]+",""):gsub("^token",""):gsub("token$",""))
+        end
+        local labels = {}
+        for key,list in pairs(itemNames) do
+            for _,name in ipairs(list) do labels[norm(name)] = key end
+        end
+        for _,item in ipairs(RARE_ITEMS) do labels[norm(item)]="Rare" end
+
+        local mode = {Straw=2,Blue=2,Pine=2,Sun=2,Rare=2,Other=1}
+        local gains = {Straw=0,Blue=0,Pine=0,Sun=0}
+        local last,source,available = {},{},{}
+        local saveKey = "AutoSprout_Fruits_1_"..tostring(game.PlaceId).."_"..tostring(me.UserId)
+        local readOK,state=pcall(function() return TS:GetTeleportSetting(saveKey) end)
+        local saved=readOK
+        if readOK and type(state)=="table" then
+            for k in pairs(mode) do
+                local m=state["mode"..k]
+                if m==0 or m==1 or m==2 then mode[k]=m end
+            end
+            for k in pairs(gains) do
+                local n=state["amount"..k]
+                if type(n)=="number" and n>=0 and n<math.huge then gains[k]=math.floor(n) end
+            end
+        end
+        local function save()
+            if not readOK or not isCurrent() then return end
+            local data={}
+            for k,v in pairs(mode) do data["mode"..k]=v end
+            for k,v in pairs(gains) do data["amount"..k]=v end
+            saved=pcall(function() TS:SetTeleportSetting(saveKey,data) end)
+        end
+
+        local tab=text(card,"Tokens",182,4,66,44,"Token",13,paper,slate)
+        local page=new("Frame",card,{Name="TokenPage",Position=box(0,52),Size=box(306,218),BackgroundTransparency=1,Visible=false})
+        local note=text(page,"InventoryNote",13,0,282,26,"Đang đọc kho…",12,muted)
+        local buttons,counts={},{}
+        local colors={rgb(255,153,162),rgb(139,195,255),gold,rgb(255,220,156)}
+        local titles={[0]="Bỏ qua",[1]="Thường",[2]="Ưu tiên"}
+        local function fmt(n)
+            if n<1000000 then return tostring(n) end
+            if n<1000000000 then return string.format("%.1fM",n/1000000) end
+            return string.format("%.1fB",n/1000000000)
+        end
+        local function render()
+            local missing=0
+            for _,k in ipairs(names) do
+                if not available[k] then missing=missing+1 end
+                counts[k].Text = (available[k] or gains[k]>0) and ("+"..fmt(gains[k])..(available[k] and "" or "*")) or "—"
+            end
+            if not saved then note.Text="Không lưu được số liệu qua Hop"
+            elseif missing>0 then note.Text="Kho tăng  •  — thiếu dữ liệu   * số đã lưu"
+            else note.Text="Kho tăng trong lúc chạy  •  Cộng qua Hop" end
+            for k,b in pairs(buttons) do
+                local m=mode[k]
+                local group=k=="Rare" and "Hiếm" or k=="Other" and "Khác" or nil
+                b.mode.Text=group and (group.." · "..titles[m]) or titles[m]
+                b.mode.TextColor3=m==2 and mint or m==1 and paper or muted
+                b.tile.BackgroundColor3=m==2 and rgb(33,67,72) or m==1 and slate or rgb(33,42,57)
+            end
+        end
+        local function tile(k,title,x,y,index)
+            local h=index and 56 or 44
+            local b=text(page,"Filter"..k,x,y,137,h,"",13,paper,slate)
+            local label
+            if index then
+                text(b,"Name",10,3,62,26,title,15,colors[index])
+                counts[k]=text(b,"Gained",68,3,61,26,"—",13,paper)
+                counts[k].TextXAlignment=Enum.TextXAlignment.Right
+                label=text(b,"Mode",10,28,117,23,"",12,mint)
+            else
+                label=text(b,"Mode",2,0,133,h,"",13,paper)
+                label.TextXAlignment=Enum.TextXAlignment.Center
+            end
+            buttons[k]={tile=b,mode=label}
+            connect(b.Activated,function()
+                mode[k]=(mode[k]+1)%3
+                if s then
+                    if s.farmToken or s.token then stop() end
+                    s.farmToken=nil
+                end
+                save()
+                render()
+            end)
+        end
+        for i,k in ipairs(names) do
+            tile(k,k,12+145*((i-1)%2),29+62*math.floor((i-1)/2),i)
+        end
+        tile("Rare","Hiếm",12,153)
+        tile("Other","Khác",157,153)
+        local hint=text(page,"Action",10,198,286,20,"Chạm từng ô để đổi chế độ nhặt",12,muted)
+        hint.TextXAlignment=Enum.TextXAlignment.Center
+        local function switch()
+            body.Visible=not mini and not showingTokens
+            page.Visible=not mini and showingTokens
+            tab.Visible=not mini
+            tab.Text=showingTokens and "Về" or "Token"
+            tab.TextColor3=showingTokens and ink or paper
+            tab.BackgroundColor3=showingTokens and mint or slate
+        end
+        updatePage=switch
+        connect(tab.Activated,function() showingTokens=not showingTokens; layout() end)
+        switch()
+        render()
+
+        -- Chỉ dùng lượng tăng thực tế của số đếm mà game đồng bộ cho người chơi.
+        -- Không suy diễn từ token biến mất, đi ngang qua, hoặc chi tiêu trong kho.
+        local function readCount(container,k)
+            if not container then return end
+            for _,name in ipairs(itemNames[k]) do
+                if name~=k then
+                    local n=container:GetAttribute(name)
+                    if type(n)=="number" then return n,container end
+                    local entry=container:FindFirstChild(name)
+                    if entry and (entry:IsA("IntValue") or entry:IsA("NumberValue")) then
+                        return entry.Value,entry
+                    end
+                end
+            end
+        end
+        local nextSample=0
+        local wasRunning,offline=false,false
+        local function updateInventory()
+            local inv=me:FindFirstChild("Inventory")
+            local dirty,refresh=false,offline
+            for _,k in ipairs(names) do
+                local n,origin=readCount(inv,k)
+                if n==nil then n,origin=readCount(me,k) end
+                local valid=type(n)=="number" and n>=0 and n<math.huge and n%1==0
+                if valid and wasRunning and running and source[k]==origin and last[k]~=nil and n>last[k] then
+                    gains[k]=gains[k]+n-last[k]
+                    dirty=true
+                end
+                if available[k]~=valid then refresh=true end
+                available[k]=valid
+                last[k]=valid and n or nil
+                source[k]=valid and origin or nil
+            end
+            wasRunning,offline=running,false
+            if dirty then save() end
+            if dirty or refresh then render() end
+        end
+
+        function F.sample(force)
+            local now=os.clock()
+            if not force and now<nextSample then return end
+            nextSample=now+0.25
+            local pass,why=pcall(updateInventory)
+            if not pass then
+                wasRunning,offline=false,true
+                nextSample=now+5
+                note.Text="Chưa đọc được kho • Sẽ thử lại"
+                warn("[AutoSprout] Không đọc được kho",why)
+            end
+        end
+
+        -- Tên phải khớp trọn vẹn. Blue Boost và Blue Extract không phải Blueberry.
+        local learnt,ambiguous={},{}
+        function F.identify(t,asset)
+            local k=labels[norm(t:GetAttribute("TokenName"))] or labels[norm(t:GetAttribute("ItemName"))]
+                or labels[norm(t.Name)] or labels[norm(t:GetAttribute("Type"))] or labels[norm(t:GetAttribute("Name"))]
+            if not k then
+                for _,field in ipairs({"TokenName","ItemName","Type","Name"}) do
+                    local v=t:FindFirstChild(field)
+                    if v and v:IsA("StringValue") then
+                        k=labels[norm(v.Value)]
+                        if k then break end
+                    end
+                end
+            end
+            if asset and k and not ambiguous[asset] then
+                if learnt[asset] and learnt[asset]~=k then
+                    learnt[asset]=nil
+                    ambiguous[asset]=true
+                else learnt[asset]=k end
+            end
+            if not k and asset then k=TOKEN_TEXTURES[asset] or learnt[asset] end
+            if not k and t:GetAttribute("IsRare")==true then k="Rare" end
+            return mode[k]~=nil and k or "Other"
+        end
+        function F.rank(k)
+            local m=mode[k]
+            if m==0 then return nil end
+            if m==1 then return 1 end
+            return k=="Rare" and 3 or 2
+        end
+        F.sample(true)
+        connect(pause.Activated,function() F.sample(true) end)
+        return F
+    end)()
+    layout()
+
     local loggedTokens = setmetatable({}, { __mode = "k" })
     local function getTokenTexture(token)
         local front = token:FindFirstChild("FrontDecal")
@@ -387,19 +603,20 @@ local function runClient()
         end
     end
 
-    local function isIgnoredToken(token)
-        if not token or not token.Parent then return true end
-        local tex = getTokenTexture(token)
-        local assetId = type(tex)=="string" and tex:match("%d+") or nil
-        local attrName = tostring(read(token,"TokenName") or read(token,"Name") or read(token,"Type") or ""):lower()
-        local fullName = (token.Name.." "..attrName):lower()
-        if DEBUG_LOG_TOKENS and not loggedTokens[token] then
-            loggedTokens[token] = true
-            print(string.format("[TokenDebug] %s | %s | %s", token.Name, attrName, tostring(assetId)))
+    local function tokenPriority(t)
+        if not t or not t.Parent then return end
+        local tex=getTokenTexture(t)
+        local asset=type(tex)=="string" and (tex:match("[?&]id=(%d+)") or tex:match("%d+")) or nil
+        local key=fruit.identify(t,asset)
+        if DEBUG_LOG_TOKENS and not loggedTokens[t] then
+            loggedTokens[t]=true
+            print("[TokenDebug]",t.Name,key,asset)
         end
-        if SKIP_HONEY_TOKEN and ((assetId and HONEY_TOKEN_IDS[assetId]) or (fullName:find("honey",1,true) and not fullName:find("honeysuckle",1,true))) then return true end
-        if SKIP_TREAT and ((assetId and TREAT_TOKEN_IDS[assetId]) or (fullName:find("treat",1,true) and not fullName:find("startreat",1,true))) then return true end
-        return false
+        local raw=tostring(read(t,"TokenName") or read(t,"ItemName") or read(t,"Name") or read(t,"Type") or "")
+        local name=(t.Name.." "..raw):lower():gsub("[%s_%-]+","")
+        if SKIP_HONEY_TOKEN and (HONEY_TOKEN_IDS[asset] or (name:find("honey",1,true) and not name:find("honeysuckle",1,true))) then return end
+        if SKIP_TREAT and (TREAT_TOKEN_IDS[asset] or (name:find("treat",1,true) and not name:find("startreat",1,true))) then return end
+        return fruit.rank(key)
     end
 
     --==================================================
@@ -923,6 +1140,7 @@ local function runClient()
                 hopState = "IDLE_SCAN"
                 return
             end
+            fruit.sample(true)
             local ok,err = pcall(function()
                 if bus then
                     bus:FireServer("empty")
@@ -1029,38 +1247,55 @@ local function runClient()
         return f and f:GetChildren() or {}, f
     end
 
-    local function loot(root,now)
-        local list,folder = tokens()
-        taskLine.Text = folder and "Sprout đã vỡ • Nhặt token" or "Thiếu thư mục token"
-        local best,goal,dist,lockedGoal
+    -- Cùng mức thì đi hết mục tiêu đang theo. Đổi ngay khi có mức cao hơn.
+    local function chooseDrop(root,now,afterPop,locked)
+        local list,folder=tokens()
+        local best,goal,rank,dist=nil,nil,0,math.huge
+        local item=s.item
         for _,t in ipairs(list) do
-            if isIgnoredToken(t) then s.skip[t] = true; continue end
-            s.seen[t] = s.seen[t] or now
-            local dt = s.seen[t]-s.popped
-            local p = pos(t)
-            if p and not s.skip[t] and dt>=-0.5 and dt<=DROP_WINDOW and inside(s.item.field,p) and (p-s.item.pos).Magnitude<=MAX_LOOT_DIST then
-                local id = read(t,"SourceSproutId") or read(t,"SproutId")
-                if id==nil or s.item.source==nil or tostring(id)==tostring(s.item.source) then
-                    local clamped = clampToField(s.item.field, p, 2)
-                    local flat = Vector3.new(clamped.X-root.Position.X,0,clamped.Z-root.Position.Z).Magnitude
-                    if flat<=2 and math.abs(clamped.Y-root.Position.Y)<=6 then s.skip[t] = true; continue end
-                    if t==s.token then lockedGoal = clamped end
-                    local d = (root.Position-clamped).Magnitude
-                    if not dist or d<dist then best,goal,dist = t,clamped,d end
+            if not s.skip[t] then
+                local p=pos(t)
+                local allow=p and inside(item.field,p) and (p-item.pos).Magnitude<=MAX_LOOT_DIST
+                if allow and afterPop then
+                    s.seen[t]=s.seen[t] or now
+                    local dt=s.seen[t]-s.popped
+                    local id=read(t,"SourceSproutId") or read(t,"SproutId")
+                    allow=dt>=-0.5 and dt<=DROP_WINDOW
+                        and (id==nil or item.source==nil or tostring(id)==tostring(item.source))
+                end
+                if allow then
+                    local priority=tokenPriority(t)
+                    if priority then
+                        local target=clampToField(item.field,p,2)
+                        local d=target-root.Position
+                        if d.X*d.X+d.Z*d.Z<=4 and math.abs(d.Y)<=6 then
+                            s.skip[t]=true
+                        elseif priority>rank or (priority==rank and (t==locked or (best~=locked and d.Magnitude<dist))) then
+                            best,goal,rank,dist=t,target,priority,d.Magnitude
+                        end
+                    end
                 end
             end
         end
-        if lockedGoal then best,goal = s.token,lockedGoal end
+        return best,goal,folder
+    end
+
+    local function loot(root,now)
+        local best,goal,folder=chooseDrop(root,now,true,s.token)
+        taskLine.Text = folder and "Sprout đã vỡ • Nhặt token" or "Thiếu thư mục token"
         local elapsed = now-s.popped
         if elapsed>=LOOT_LIMIT or (not best and elapsed>=DROP_WINDOW) then
             stop(); s = nil
             if HOP_AFTER_POP and ready then enabled = true; since = nil; hopState = "IDLE_SCAN"; label("Tìm Sprout") end
         elseif best then
             if s.token~=best then cancelTween(); s.token,s.started = best,now
-            elseif now-s.started>=3 then s.skip[best],s.token = true,nil; return end
-            walk(s.hum, goal)
+            elseif now-s.started>=3 then s.skip[best]=true; stop(); return end
+            walk(s.hum,goal)
+        elseif s.token then
+            stop()
         end
     end
+
 
     local function circle(root,now)
         local f, sp = s.item.field, s.item.pos
@@ -1075,33 +1310,18 @@ local function runClient()
     end
 
     local function farmMove(root,now)
-        local f = s.item.field
-        local function ok(t)
-            if not t or not t.Parent or s.skip[t] or isIgnoredToken(t) then
-                if t and isIgnoredToken(t) then s.skip[t] = true end
-                return
-            end
-            local p = pos(t)
-            if p and inside(f,p) and (p-s.item.pos).Magnitude<=MAX_LOOT_DIST then return clampToField(f,p,2) end
+        if s.farmToken and now-s.tokenAt>=3 then
+            s.skip[s.farmToken]=true
+            s.farmToken=nil
         end
-        local goal = ok(s.farmToken)
-        if goal and (Vector3.new(goal.X-root.Position.X,0,goal.Z-root.Position.Z).Magnitude<=2 or now-s.tokenAt>=3) then
-            s.skip[s.farmToken], goal = true, nil
-        end
-        if not goal then
-            s.farmToken = nil
-            local dist
-            for _,t in ipairs(tokens()) do
-                local p = ok(t)
-                if p then
-                    local d = (p-root.Position).Magnitude
-                    if not dist or d<dist then s.farmToken,goal,dist = t,p,d end
-                end
-            end
-            s.tokenAt = now
-        end
-        if goal then s.goal = nil; walk(s.hum, goal, LOOT_SPEED) else circle(root, now) end
+        -- Giới hạn tần suất quét khi đã có đích đi bộ.
+        if s.farmToken and s.farmToken.Parent and now<(s.pickAgain or 0) then return end
+        local best,goal=chooseDrop(root,now,false,s.farmToken)
+        if best~=s.farmToken then s.farmToken,s.tokenAt=best,now end
+        s.pickAgain=now+0.12
+        if goal then s.goal=nil; walk(s.hum,goal,LOOT_SPEED) else circle(root,now) end
     end
+
 
     --==================================================
     -- VÒNG ĐIỀU KHIỂN CHÍNH
@@ -1214,6 +1434,7 @@ local function runClient()
     end
 
     while isCurrent() do
+        fruit.sample(false)
         if running then
             local ok,err = pcall(tickClient)
             if not ok then
@@ -1222,7 +1443,7 @@ local function runClient()
                 warn("[AutoSprout]", err)
             end
         end
-        if s and s.popped then task.wait()
+        if s and s.popped then task.wait(0.075)
         elseif s and s.farming then task.wait(0.05)
         else task.wait(0.15) end
     end
