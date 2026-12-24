@@ -456,14 +456,18 @@ end
 --==================================================
 local map,serverEmpty,stamp = nil,false,-math.huge
 local hopState = "IDLE_SCAN"
-local waiting,retry,target,emptyApiRetry = 0,0,nil,0
+local waiting,retry,target = 0,0,nil
+local SEARCH_LIMIT = 12
+local LOCAL_LIMIT, V2_LIMIT = 20, 25
+local lookup, flight
+local lastHopNote = nil
 local here = game.JobId:lower()
 local failed,ready = {},true
 local visited = {}
 local friendServers = {}
-local candidates,refreshAt = {},0
+local refreshAt = 0
 local streak773 = 0
-local serverCache, serverCacheAt = {}, 0
+local serverCache, serverCacheAt = {}, -math.huge
 
 local function getStore()
     local g = (type(getgenv)=="function" and getgenv()) or _G
@@ -502,29 +506,40 @@ local function label(str)
 end
 label(ready and "Tìm Sprout" or "Thiếu JobId")
 
-hopBtn.Activated:Connect(function()
-    if not ready then return end
-    if hopState == "HOPPING" or hopState == "RECOVER_773" or waiting > 0 then
-        waiting, target, retry, emptyApiRetry = 0, nil, 0, 0
-        streak773 = 0
-        queuedForTeleport = false
-        hopState = "IDLE_SCAN"
-        enabled = true
-        since = nil
-        version += 1
-        label("Tìm Sprout")
-        return
+-- Mỗi lượt tìm có một mã riêng. Kết quả cũ không được phép gửi lệnh chuyển.
+local function cancelLookup()
+    local job = lookup
+    lookup = nil
+    if job and job.thread and coroutine.status(job.thread) == "suspended" then
+        pcall(task.cancel, job.thread)
     end
+end
+
+local function current(job)
+    return lookup == job and job.version == version and alive and running and enabled
+        and gui.Parent ~= nil and os.clock() < job.deadline
+end
+
+gui.Destroying:Connect(function()
+    cancelLookup()
+    flight = nil
+end)
+pause.Activated:Connect(cancelLookup)
+
+hopBtn.Activated:Connect(function()
+    if not ready or waiting > 0 then return end
+    cancelLookup()
     enabled = not enabled
-    since = nil; retry = 0; emptyApiRetry = 0
-    hopState = "IDLE_SCAN"
-    version += 1
+    since, lastHopNote = nil, nil
+    version = version + 1
+    if hopState ~= "RECOVER_773" then retry = 0 end
     label(enabled and "Tìm Sprout" or "Hop tắt")
 end)
 
 local function foundSprout()
+    cancelLookup()
     since = nil
-    hopState = "IDLE_SCAN"
+    if not flight and hopState ~= "RECOVER_773" then hopState = "IDLE_SCAN" end
     if enabled then
         enabled = AUTO_NEXT
         label("Đã thấy Sprout")
@@ -547,88 +562,98 @@ local function isRestricted773(result,msg)
 end
 
 local function failHop(msg,result)
+    if not flight then return end
     local now = os.clock()
-    local full = target and isFull(result,msg)
-    local restricted = isRestricted773(result,msg)
-
+    local full = isFull(result,msg)
+    local restricted = not full and isRestricted773(result,msg)
     if target then
         failed[target] = now + (full and FULL_SKIP or (restricted and TELEPORT_773_SKIP or 60))
     end
-
-    target, waiting = nil, 0
+    flight, target, waiting = nil, nil, 0
     queuedForTeleport = false
-    since = nil
-
-    if restricted then
-        streak773 += 1
-        serverCacheAt = 0
-        local waitSec = math.min(RECOVER_773_MAX, RECOVER_773_BASE + (streak773 - 1) * 8)
-        retry = now + waitSec
-        hopState = "RECOVER_773"
-        if streak773 >= 3 then
-            table.clear(failed)
-            streak773 = 0
-        end
-        label("773 • "..waitSec.."s")
-        warn("[Hop] 773 recovery "..waitSec.."s:", msg)
-        return
-    end
-
-    streak773 = 0
     hopState = "IDLE_SCAN"
-    retry = now + (full and FULL_WAIT or 5)
-    label(full and "Đầy • Đổi server" or "Hop lỗi • 5s")
+    if restricted then
+        streak773 = streak773 + 1
+        local delay = math.min(RECOVER_773_MAX, RECOVER_773_BASE + (streak773 - 1) * 8)
+        retry = now + delay
+        hopState = "RECOVER_773"
+        lastHopNote = "Hạn chế"
+    else
+        streak773 = 0
+        retry = now + (full and FULL_WAIT or 5)
+        lastHopNote = full and "Server đầy" or "Thử lại"
+    end
+    label(full and "Đầy • Đổi server" or lastHopNote.." • "..math.ceil(retry-now).."s")
+    warn("[Hop]",result or "",msg)
 end
 
-errConn = GuiService.ErrorMessageChanged:Connect(function(msg)
-    if not alive or not enabled then return end
-    if tostring(msg):find("773",1,true) then
-        pcall(function() GuiService:ClearError() end)
-        failHop(msg, "773")
-    end
-end)
+-- Chỉ tính thời gian chuyển sau khi đã có đích. Lỗi đến muộn của lượt cũ bị bỏ qua.
+local function beginFlight(id,limit)
+    local ticket = {}
+    flight, target, waiting = ticket, id, os.clock() + limit
+    hopState, lastHopNote = "HOPPING", nil
+    markVisited(here, SERVER_COOLDOWN)
+    label("Đang chuyển…")
+    task.delay(limit, function()
+        if alive and flight == ticket and waiting > 0 then
+            failHop("Quá thời gian chờ chuyển server")
+        end
+    end)
+    return ticket
+end
 
 if bus then
     inbox = bus.OnClientEvent:Connect(function(kind,a,b)
         if kind=="map" then
             map,serverEmpty,stamp = a,b,os.clock()
             if map and #map.items>0 then foundSprout() end
-        elseif kind=="leaving" then
-            hopState = "HOPPING"
-            waiting = os.clock()+25
-            markVisited(here, SERVER_COOLDOWN)
-            queueScriptOnHop()
-        elseif kind=="result" then
-            waiting,retry = 0,os.clock()+(b or HOP_COOLDOWN)
+        elseif kind=="leaving" and flight then
+            -- Không gia hạn vô hạn nếu máy chủ gửi nhiều thông báo.
+            if not flight.leaving then
+                flight.leaving = true
+                queueScriptOnHop()
+            end
+        elseif kind=="result" and flight then
+            flight,target,waiting = nil,nil,0
+            retry = os.clock() + (tonumber(b) or (a=="full" and FULL_WAIT or HOP_COOLDOWN))
             queuedForTeleport = false
             hopState = "IDLE_SCAN"
             local status = { none="Chưa có đích", failed="Thử server khác", cooldown="Đang chờ", full="Đầy • Đổi server" }
-            if enabled then label(status[a] or tostring(a)) end
+            lastHopNote = status[a] or tostring(a)
+            if enabled then label(lastHopNote) end
         end
     end)
 else
     inbox = TS.TeleportInitFailed:Connect(function(p,result,msg,place,opts)
-        if p~=me or place~=game.PlaceId or waiting==0 then return end
+        if p~=me or place~=game.PlaceId or not flight or not target then return end
         local id = opts and opts.ServerInstanceId
-        if target and id and id~="" and id:lower()~=target then return end
+        if id and id~="" and id:lower()~=target then return end
         failHop(msg,result)
+    end)
+    -- Ưu tiên lý do cụ thể do TeleportInitFailed gửi trước khi xử lý lỗi chung.
+    errConn = me.OnTeleport:Connect(function(state,place)
+        local ticket = flight
+        if not ticket or place~=game.PlaceId or state~=Enum.TeleportState.Failed then return end
+        task.delay(0.25,function()
+            if alive and flight==ticket then failHop("Không thể bắt đầu chuyển server") end
+        end)
     end)
 end
 
-local function refreshFriendServers(now)
-    if not BLOCK_FRIEND_SERVERS or now < refreshAt then return end
-    refreshAt = now + 15
+local function refreshFriendServers(job)
+    if not BLOCK_FRIEND_SERVERS or os.clock()<refreshAt then return true end
     local ok,res = pcall(function() return me:GetFriendsInUniverseAsync() end)
-    if ok and type(res)=="table" then
-        candidates = res
-        local nextMap = {}
-        for _,row in ipairs(res) do
-            if tonumber(row.PlaceId)==game.PlaceId and type(row.GameId)=="string" and row.GameId~="" then
-                nextMap[row.GameId:lower()] = true
-            end
+    if not current(job) then return false end
+    if not ok or type(res)~="table" then return false end
+    local nextMap = {}
+    for _,row in ipairs(res) do
+        if tonumber(row.PlaceId)==game.PlaceId and type(row.GameId)=="string" and row.GameId~="" then
+            nextMap[row.GameId:lower()] = true
         end
-        friendServers = nextMap
     end
+    friendServers = nextMap
+    refreshAt = os.clock() + 15
+    return true
 end
 
 local function getRequester()
@@ -638,42 +663,64 @@ local function getRequester()
     if fluxus and type(fluxus.request)=="function" then return fluxus.request end
 end
 
-local function fetchPublicServers()
+local function eligible(id)
+    if type(id)~="string" or id=="" then return end
+    local key = id:lower()
+    if key==here or (BLOCK_FRIEND_SERVERS and friendServers[key]) then return end
+    if (visited[key] or 0)>os.time() or (failed[key] or 0)>os.clock() then return end
+    return key
+end
+
+local function fetchPublicServers(job)
     if os.clock() - serverCacheAt < SERVER_CACHE_TTL and #serverCache > 0 then
         return serverCache
     end
     local req = getRequester()
-    if not req then return {} end
+    if not req then return {}, "Thiếu nguồn server" end
 
-    local collected, cursor = {}, ""
+    local collected, cursor, issue = {}, "", nil
     for _ = 1, SERVER_PAGES do
+        if not current(job) then return {} end
         local url = string.format(
             "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
             game.PlaceId,
             cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
         )
         local ok,res = pcall(function() return req({ Url = url, Method = "GET" }) end)
-        if not ok or not res or type(res.Body)~="string" then break end
+        if not current(job) then return {} end
+        if not ok or type(res)~="table" or type(res.Body)~="string" then
+            issue = "Lỗi tải danh sách"
+            break
+        end
+        local code = tonumber(res.StatusCode)
+        if code and (code<200 or code>=300) then
+            issue = "HTTP "..tostring(code)
+            break
+        end
         local dOk,data = pcall(function() return HttpService:JSONDecode(res.Body) end)
-        if not dOk or type(data)~="table" or type(data.data)~="table" then break end
+        if not dOk or type(data)~="table" or type(data.data)~="table" then
+            issue = "Danh sách không hợp lệ"
+            break
+        end
+        local anyUsable = false
         for _,srv in ipairs(data.data) do
             if type(srv)=="table" and type(srv.id)=="string" then
                 local playing = tonumber(srv.playing) or 0
                 local maxPlayers = tonumber(srv.maxPlayers) or 0
                 if (maxPlayers==0) or (playing>=3 and playing<maxPlayers) then
                     table.insert(collected, srv.id)
+                    if eligible(srv.id) then anyUsable = true end
                 end
             end
         end
         cursor = type(data.nextPageCursor)=="string" and data.nextPageCursor or ""
-        if cursor == "" then break end
+        if anyUsable or cursor == "" then break end
         task.wait(0.25)
     end
 
-    if #collected > 0 then
-        serverCache, serverCacheAt = collected, os.clock()
-    end
-    return serverCache
+    if not current(job) then return {} end
+    serverCache, serverCacheAt = collected, os.clock()
+    return collected, issue
 end
 
 local function shuffleList(list)
@@ -710,129 +757,126 @@ local function countFriendBlocks(list)
     return c
 end
 
-local function pickUnvisited(list, getId, ignoreFailed)
-    for _, row in ipairs(list) do
-        local raw = getId and getId(row) or row
-        if type(raw) == "string" and raw ~= "" then
-            local kl = raw:lower()
-            if kl ~= here and not (BLOCK_FRIEND_SERVERS and friendServers[kl]) then
-                local exp = visited[kl]
-                local visOk = not exp or exp <= os.time()
-                local failOk = ignoreFailed or (failed[kl] or 0) <= os.clock()
-                if visOk and failOk then
-                    return kl
-                end
-            end
+local function pickUnvisited(list)
+    for _,id in ipairs(list) do
+        local key = eligible(id)
+        if key then return key end
+    end
+end
+
+local function choose(job)
+    if not refreshFriendServers(job) then return nil,0,0,"Chờ danh sách bạn bè" end
+    if not current(job) then return end
+    if #serverCache>0 and not pickUnvisited(serverCache) then serverCacheAt = -math.huge end
+    local api, issue = fetchPublicServers(job)
+    if not current(job) then return end
+    local dest = pickUnvisited(shuffleList(api)) or pickUnvisited(EXTRA)
+    return dest, #api, countFriendBlocks(api), issue
+end
+
+local function waitForLookup(note,delay)
+    cancelLookup()
+    hopState, lastHopNote = "IDLE_SCAN", note
+    retry = os.clock() + delay
+    label(note.." • "..delay.."s")
+end
+
+-- Việc tải danh sách có thể phải chờ mạng. Vòng chính vẫn quét Sprout trong lúc chờ.
+local function startLookup()
+    local job = {version=version, deadline=os.clock()+SEARCH_LIMIT}
+    lookup, hopState = job, "FINDING"
+    label("Tìm server…")
+    job.thread = task.defer(function()
+        if not current(job) then return end
+        local ok,dest,count,blocked,issue = pcall(choose,job)
+        if not current(job) then return end
+        if not ok then
+            warn("[Hop] Lỗi tìm server",dest)
+            job.issue = "Lỗi tìm server"
+        else
+            job.dest,job.count,job.blocked,job.issue = dest,count,blocked,issue
         end
-    end
+        job.done = true
+    end)
 end
 
-local function choose()
-    refreshFriendServers(os.clock())
-    local api = fetchPublicServers()
-    local blocked = countFriendBlocks(api)
-    if #api > 0 then
-        local shuffled = shuffleList(api)
-        local dest = pickUnvisited(shuffled, nil, false)
-        if dest then return dest, #api, blocked end
-        dest = pickUnvisited(shuffled, nil, true)
-        if dest then return dest, #api, blocked end
-    end
-    local extraDest = pickUnvisited(EXTRA, nil, false) or pickUnvisited(EXTRA, nil, true)
-    return extraDest, #api, blocked
-end
-
-local function preHop()
+local function sendHop(dest)
     stop()
     watered = nil
+    local v = version
+    local ticket = beginFlight(dest,bus and V2_LIMIT or LOCAL_LIMIT)
+    task.defer(function()
+        if flight~=ticket or not alive then return end
+        if v~=version or not running or not enabled or s or not me.Character
+            or not lastHum or lastHum.Parent~=me.Character or lastHum.Health<=0 then
+            flight,target,waiting,since = nil,nil,0,nil
+            hopState = "IDLE_SCAN"
+            return
+        end
+        local ok,err = pcall(function()
+            if bus then
+                bus:FireServer("empty")
+            else
+                queueScriptOnHop()
+                if flight==ticket and alive and running and enabled and v==version then
+                    TS:TeleportToPlaceInstance(game.PlaceId,dest,me)
+                end
+            end
+        end)
+        -- Không gắn mã 773 cho mọi lỗi. Phân loại theo phản hồi thật của Roblox.
+        if not ok and flight==ticket then failHop(err) end
+    end)
 end
 
 local function tryHop(now)
-    if not enabled or s or not map or not map.complete or #map.items > 0 then
+    if not enabled or s or not map or not map.complete or #map.items>0 then
+        cancelLookup()
         since = nil
         return
     end
+    if waiting>0 then return end
     since = since or now
-    if now - since < EMPTY_WAIT then
-        label("Chờ " .. math.ceil(EMPTY_WAIT - now + since) .. "s")
+    if now-since<EMPTY_WAIT then
+        label("Chờ "..math.ceil(EMPTY_WAIT-now+since).."s")
         return
     end
-
-    if waiting > 0 then
-        if now >= waiting then
-            failHop("Hết thời gian chờ chuyển server")
-        else
-            return
-        end
-    end
-
-    if now < retry then
-        if hopState == "HOPPING" then
-            hopState = "IDLE_SCAN"
-        end
-        label(hopState == "RECOVER_773"
-            and ("773 • " .. math.ceil(retry - now) .. "s")
-            or ("Chờ hop • " .. math.ceil(retry - now) .. "s"))
+    if now<retry then
+        label((lastHopNote or "Chờ hop").." • "..math.ceil(retry-now).."s")
         return
     end
-
-    hopState = "PRE_HOP"
-    preHop()
-
     if bus then
-        if not serverEmpty then label("Chờ Server V2"); return end
-        hopState = "HOPPING"
-        waiting, retry = now + 25, now + 25
-        markVisited(here, SERVER_COOLDOWN)
-        queueScriptOnHop()
-        bus:FireServer("empty")
+        if not serverEmpty then label("Chờ Server V2") return end
+        sendHop(nil)
         return
     end
 
-    local v = version
-    hopState = "IDLE_SCAN"
-    label("Tìm server…")
-    local ok, dest, apiCount, blocked = pcall(choose)
-    if not alive or not running or not enabled or v ~= version then return end
-
-    local fresh = scan()
-    if fresh and #fresh.items > 0 then return foundSprout() end
-    if not fresh or not fresh.complete or s then since = nil; return end
-    if not ok then
-        retry = now + 8
-        label("Lỗi API • 8s")
+    local job = lookup
+    if job and job.version~=version then cancelLookup() job = nil end
+    if not job then startLookup() return end
+    if now>=job.deadline then
+        serverCacheAt = -math.huge
+        waitForLookup("Tìm quá hạn",5)
+        return
+    end
+    if not job.done then
+        label("Tìm server • "..math.ceil(job.deadline-now).."s")
         return
     end
 
+    lookup = nil
+    local dest = eligible(job.dest)
     if not dest then
-        diagHop(apiCount, blocked)
-        serverCacheAt = 0
-        if (apiCount or 0) == 0 then
-            table.clear(visited)
-            if here ~= "" then visited[here] = os.time() + 60 end
-        end
-        emptyApiRetry = now + 15
-        retry = now + 15
-        hopState = "IDLE_SCAN"
-        label("Không có server sạch • 15s")
+        diagHop(job.count,job.blocked)
+        serverCacheAt = -math.huge
+        waitForLookup(job.issue or "Chưa có đích", job.issue=="HTTP 429" and 30 or 15)
         return
     end
-
-    emptyApiRetry = 0
-    hopState = "HOPPING"
-    target, waiting = dest, now + 20
-    retry = now + 12
-    markVisited(here, SERVER_COOLDOWN)
-    markVisited(dest, SERVER_COOLDOWN)
-    queueScriptOnHop()
-    label("Đang chuyển…")
-
-    local sent, err = pcall(function()
-        TS:TeleportToPlaceInstance(game.PlaceId, dest, me)
-    end)
-    if not sent and target == dest then
-        failHop(err, "773")
-    end
+    -- Xác nhận map và nhân vật lần cuối ngay trước khi chuyển.
+    local fresh = scan()
+    if fresh and #fresh.items>0 then return foundSprout() end
+    if not fresh or not fresh.complete or s then since=nil return end
+    if not me.Character or lastHum.Parent~=me.Character or lastHum.Health<=0 then return end
+    sendHop(dest)
 end
 
 --==================================================
@@ -946,6 +990,7 @@ local function tickClient()
 
     if not root or not hum or hum.Health<=0 or hum~=lastHum then
         stop()
+        cancelLookup()
         lastHum,s,watered,since = hum,nil,nil,nil
         if not root or not hum or hum.Health<=0 then taskLine.Text = "Chờ hồi sinh…"; return end
     end
@@ -955,7 +1000,7 @@ local function tickClient()
             failHop("Quá thời gian chờ")
         else
             stop()
-            taskLine.Text = "Đang chuyển server…"
+            taskLine.Text = "Đang chuyển server… "..math.ceil(waiting-now).."s"
             return
         end
     end
@@ -965,6 +1010,7 @@ local function tickClient()
     local issue
     if not bus then map,issue = scan(); stamp = now end
     if not map or now-stamp>3 then
+        cancelLookup()
         since = nil
         info.Text = bus and "Server V2" or "Local"
         taskLine.Text = issue or "Chờ dữ liệu từ V2"
