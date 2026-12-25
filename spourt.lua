@@ -463,6 +463,8 @@ local cfg = {
 		method = "Shift Lock",
 	},
 	hive = {
+		autolevel = false,
+		levelgoals = false,
 		bee = false,
 		mutas3 = false,
 		feedtype = "Bitterberry",
@@ -1686,6 +1688,16 @@ do
 		["Auto Kill Werewolf"] = "Tự đánh Werewolf",
 		["Auto Kill Windy Bee"] = "Tự đánh Windy Bee",
 		["Auto King Beetle Amulet"] = "Tự lấy King Beetle Amulet",
+		["Target level"] = "Cấp mục tiêu",
+		["Save level goal"] = "Lưu mục tiêu",
+		["Remove level goal"] = "Xóa mục tiêu",
+		["Enter a level from 2 to %d."] = "Nhập cấp từ 2 đến %d.",
+		["Choose a bee and save a level goal."] = "Chọn loại ong và lưu cấp mục tiêu.",
+		["Waiting for selected bees"] = "Chờ loại ong đã chọn xuất hiện trong tổ",
+		["All level goals reached"] = "Tất cả ong đã chọn đều đủ cấp",
+		["%s needs %.0f Treats. Owned %.0f"] = "%s cần %.0f Treat. Đang có %.0f",
+		["Treat feeding not confirmed"] = "Chưa xác nhận được kết quả cho ong ăn",
+		["All bees of each saved type. Uses regular Treats in your bag only. Requires Autofarm."] = "Áp dụng cho mọi ong thuộc loại đã lưu. Chỉ dùng Treat thường trong kho. Cần bật Autofarm.",
 		["Auto Level Up"] = "Tự động nâng cấp ong",
 		["Auto Line Up X-Flame"] = "Tự động xếp hàng X-Flame",
 		["Auto Mega Memory Match"] = "Tự động Mega Memory Match",
@@ -66759,6 +66771,245 @@ do
 		end,
 	}
 
+	-- Per-type goals share the Autofarm scheduler and the quest Bond table.
+	do
+		local level = { nextCheck = 0 }
+		toyUse.hiveLevel = level
+
+		local function goalNumber(value)
+			local n = Viet69Blender.batch.amount(value)
+			if n and n >= 2 and n <= #questData.bond + 1 then return n end
+		end
+
+		function level.restore()
+			local settings = cfg.hive
+			local goals = {}
+			if type(settings.levelgoals) == "table" then
+				for name, value in pairs(settings.levelgoals) do
+					if type(name) == "string" and name ~= "" and goalNumber(value) then
+						goals[name] = goalNumber(value)
+					end
+				end
+			end
+			settings.levelgoals = goals
+			settings.autolevel = settings.autolevel == true and next(goals) ~= nil
+		end
+
+		local function readHive()
+			local ok, data = pcall(gameApi.Cache, gameApi)
+			if not ok or type(data) ~= "table" or type(data.Honeycomb) ~= "table" then return nil end
+			local goals = cfg.hive.levelgoals
+			local info = { types = {}, count = 0, missing = false }
+			if type(data.Eggs) == "table" then info.treats = tonumber(data.Eggs.Treat or 0) end
+			for col, cells in pairs(data.Honeycomb) do
+				if type(cells) ~= "table" then return nil end
+				for row, bee in pairs(cells) do
+					if type(bee) ~= "table" then return nil end
+					if next(bee) and bee.Type ~= "Empty" and bee.Type ~= "" then
+						local name = type(bee.Type) == "string" and string.gsub(bee.Type, " ?Bee$", "")
+						local current = Viet69Blender.batch.amount(bee.Lvl)
+						if not name or name == "" or not current then return nil end
+						info.count = info.count + 1
+						local group = info.types[name] or { total = 0, done = 0, lowest = current }
+						info.types[name] = group
+						group.total = group.total + 1
+						group.lowest = math.min(group.lowest, current)
+						local goal = goals[name]
+						if goal and current >= goal then
+							group.done = group.done + 1
+						elseif goal then
+							local x = tonumber(tostring(col):match("^x(%d+)$"))
+							local y = tonumber(tostring(row):match("^y(%d+)$"))
+							local bond, limit = tonumber(bee.Bond), questData.bond[current]
+							if not x or not y or x < 1 or y < 1 or not bond or not limit or not (bond >= 0 and bond < limit) then
+								return nil
+							end
+							local last = level.pending
+							if last and x == last.x and y == last.y and name == last.name
+								and current == last.current and bond == last.bond then
+								info.unconfirmed = true
+							end
+							local need = math.ceil((limit - bond) / 10)
+							local best = info.job
+							if not best or need < best.need or (need == best.need and (x < best.x or x == best.x and y < best.y)) then
+								info.job = { name = name, x = x, y = y, current = current, bond = bond, need = need }
+							end
+						end
+					end
+				end
+			end
+			if info.count == 0 or info.count < (state.bees or 0) then return nil end
+			for name in pairs(goals) do
+				if not info.types[name] then info.missing = true end
+			end
+			return info
+		end
+
+		local function render(info)
+			if not level.status then return end
+			local tr = Viet69I18n.tr
+			local lines = {}
+			for name, goal in pairs(cfg.hive.levelgoals) do
+				local group = info and info.types[name]
+				local progress = group and string.format("%d → %d  (%d/%d)", group.lowest, goal, group.done, group.total)
+					or ("— → " .. goal)
+				table.insert(lines, name .. "  " .. progress)
+			end
+			table.sort(lines)
+			level.list.Text = table.concat(lines, "\n")
+			local rows = math.max(1, #lines)
+			if level.rows ~= rows then
+				level.rows = rows
+				level.list.Size = UDim2.new(1, -10, 0, rows * 19)
+				level.folder.Refresh()
+			end
+
+			local status
+			if #lines == 0 then
+				status = tr("Choose a bee and save a level goal.")
+			elseif not info or not info.treats then
+				status = tr("Hive data is not available yet.")
+			elseif not info.job then
+				status = tr(info.missing and "Waiting for selected bees" or "All level goals reached")
+			elseif cfg.hive.autolevel and not cfg.autofarm.enabled then
+				status = tr("Enable Autofarm")
+			elseif info.unconfirmed then
+				status = tr("Waiting for updated bee bond")
+			else
+				status = string.format(tr("%s needs %.0f Treats. Owned %.0f"), info.job.name, info.job.need, info.treats)
+			end
+			level.status.Text = status
+		end
+
+		local function active()
+			return cfg.hive.autolevel and cfg.autofarm.enabled and not state.stop and not state.fasttween
+		end
+
+		local function plan()
+			local info = readHive()
+			render(info)
+			if not info or not active() then return nil end
+			if not info.unconfirmed then level.pending = nil end
+			local job = info.job
+			if not job then
+				if not info.missing and info.treats then level.switch.Set(false) end
+				return nil
+			end
+			if info.unconfirmed or not info.treats or not (info.treats >= job.need) then return nil end
+			return job
+		end
+
+		function level.step()
+			if not level.switch or not active() or os.clock() < level.nextCheck then return end
+			if questData.feedtime and os.clock() - questData.feedtime <= 3 then return end
+			level.nextCheck = os.clock() + 2
+			if not plan() then return end
+			local spawn = localPlayer:FindFirstChild("SpawnPos")
+			if not spawn then return end
+			local home = spawn.Value.Position
+			if distanceTo(home, true) > 9 then
+				goTo(home, "Hive")
+				task.wait(0.5)
+			end
+			if not active() or distanceTo(home, true) > 9 then return end
+
+			-- The user may have changed goals, or the hive and inventory may have changed en route.
+			local job = plan()
+			if not job or not active() then return end
+			level.pending = job
+			local ok, left, success, updated, discovered, uses = pcall(gameApi.Event, gameApi,
+				"ConstructHiveCellFromEgg", job.x, job.y, "Treat", job.need, false)
+			if not ok or not success or type(updated) ~= "table" or type(left) ~= "number" then
+				level.nextCheck = os.clock() + 15
+				if ok and success == false then level.pending = nil end
+				level.status.Text = Viet69I18n.tr("Treat feeding not confirmed")
+				return
+			end
+			gameApi:CacheSet({ "Eggs", "Treat" }, left)
+			gameApi:CacheSet("Honeycomb", updated)
+			if discovered then gameApi:CacheSet("DiscoveredBees", discovered) end
+			if uses then gameApi:CacheSet({ "Totals", "EggUses" }, uses) end
+			inventory.time.Treat = nil
+			gameApi.hiveAt = nil
+			task.wait(0.4)
+			level.nextCheck = 0
+			if active() then plan() end
+			return true
+		end
+
+		function level.bind(folder)
+			local goals = cfg.hive.levelgoals
+			local selected, input, box
+			local choices = {}
+			local function tr(text) return Viet69I18n.tr(text) end
+			local function notify(text) ui.Notify("Hive Level Up", tr(text)) end
+			local picker = folder.AddDropdown("Target Bee Type", {}, nil, function(name)
+				selected = name
+				box.Set(tostring(goals[name] or ""))
+			end, nil, nil, { Width = 250 })
+			local function refresh()
+				local info = readHive()
+				local names, items = {}, {}
+				for name in pairs(goals) do names[name] = true end
+				for name in pairs(info and info.types or {}) do names[name] = true end
+				for name in pairs(names) do table.insert(items, name) end
+				table.sort(items)
+				for name in pairs(choices) do picker.Remove(name) end
+				for _, name in ipairs(items) do picker.Add(name) end
+				choices = names
+				if selected and not names[selected] then
+					selected = nil
+					picker.SetTitle("Target Bee Type")
+					box.Set("")
+				end
+				render(info)
+			end
+
+			folder.AddLabel("Target level")
+			box = folder.AddTextBox("Target level", function(value) input = value end, "", true, { Size = 250 })
+			folder.AddButton("Save level goal", function()
+				if not selected then notify("Select at least one bee type") return end
+				local n = goalNumber(input)
+				if not n then
+					notify(string.format(tr("Enter a level from 2 to %d."), #questData.bond + 1))
+					return
+				end
+				goals[selected] = n
+				box.Set(tostring(n))
+				level.nextCheck = 0
+				saveConfig()
+				render(readHive())
+			end, 250)
+			folder.AddButton("Remove level goal", function()
+				if not selected then notify("Select at least one bee type") return end
+				goals[selected] = nil
+				box.Set("")
+				if not next(goals) and cfg.hive.autolevel then level.switch.Set(false) end
+				saveConfig()
+				refresh()
+			end, 250)
+			folder.AddButton("Refresh Hive Bees", refresh, 250)
+			level.switch = folder.AddSwitch("Auto Level Up", function(on)
+				level.nextCheck = 0
+				if not level.status then return end
+				if on and not next(goals) then
+					level.switch.Set(false)
+					notify("Choose a bee and save a level goal.")
+					return
+				end
+				render(readHive())
+			end, "hive", "autolevel", {
+				Tooltip = "All bees of each saved type. Uses regular Treats in your bag only. Requires Autofarm.",
+			})
+			level.folder = folder
+			level.list = folder.AddLabel("")
+			level.status = folder.AddLabel("")
+			level.status.TextWrapped = true
+			level.status.Size = UDim2.new(1, -10, 0, 42)
+			refresh()
+		end
+	end
+
 	local function v134()
 		if cfg.beesmas.roboparty then
 			doRoboParty()
@@ -66817,6 +67068,7 @@ do
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
+		if cfg.hive.autolevel and toyUse.hiveLevel.step() then return end
 		if toys.altwealthclock then toyUse:Do("Wealth Clock") end
 		if toys.altglue then toyUse:Do("Glue Dispenser") end
 
@@ -67697,6 +67949,7 @@ if not state.config then
 end
 
 Viet69Blender.batch.restore()
+toyUse.hiveLevel.restore()
 
 if isfile("atlascache-" .. localPlayer.Name .. ".json") then
 	local ok, result = pcall(HttpService.JSONDecode, HttpService, readfile("atlascache-" .. localPlayer.Name .. ".json"))
@@ -69636,6 +69889,11 @@ which bees and get all 3 targets if
 				automatic.AddSwitch("Auto King Beetle Amulet", nil, "amulet", "kb")
 				automatic.AddSwitch("Auto Keep Old", nil, "amulet", "kb2")
 				automatic.AddAmuletModal("King Beetle Amulet", "kb", true)
+			end
+
+			do
+				local levelFolder = controls.alt.AddFolder("Hive Level Up", true)
+				toyUse.hiveLevel.bind(levelFolder)
 			end
 
 			do
