@@ -68647,20 +68647,8 @@ which bees and get all 3 targets if
 				end)
 
 				Bosses.AddSwitch("Wait For Baby Love", nil, "combat", "babylove")
-				local function hiveBox(folder, title, key, lowest)
-					folder.AddLabel(title)
-					folder.AddTextBox(title, function(value)
-						combat2[key] = math.max(math.floor(tonumber(value) or lowest), lowest)
-						saveConfig()
-					end, tostring(combat2[key]), true, { Number = true, Size = 250 })
-				end
-
 				Bosses.AddSwitch("Auto Kill Tunnel Bear", nil, "combat", "killtunnelbear")
-				hiveBox(Bosses, "Tunnel Bear: level ong (0 = tắt)", "tblevel", 0)
-				hiveBox(Bosses, "Tunnel Bear: số ong đạt level", "tbcount", 1)
 				Bosses.AddSwitch("Auto Kill King Beetle", nil, "combat", "killkingbeetle")
-				hiveBox(Bosses, "King Beetle: level ong (0 = tắt)", "kblevel", 0)
-				hiveBox(Bosses, "King Beetle: số ong đạt level", "kbcount", 1)
 				Bosses.AddSwitch("Auto King Beetle Amulet", nil, "amulet", "kb")
 				Bosses.AddSwitch("Auto Keep Old", nil, "amulet", "kb2")
 				Bosses.AddAmuletModal("King Beetle Amulet", "kb", true)
@@ -68692,7 +68680,6 @@ which bees and get all 3 targets if
 				windyFolder.AddSlider("Min Level", nil, 1, 25, "combat", "windymin", { Left = true })
 				windyFolder.AddSlider("Max Level", nil, 1, 25, "combat", "windymax", { Left = true })
 				controls["Auto Coconut Crab"] = crabFolder.AddSwitch("Auto Kill Coconut Crab", nil, "combat", "killcrab")
-				hiveBox(crabFolder, "Level Vicious Bee (0 = tắt)", "crabviclevel", 0)
 				local crabMethodDropdown = nil
 
 				crabMethodDropdown = crabFolder.AddDropdown("Kill Method", { "Walk", "Tween" }, nil, function(n)
@@ -69633,6 +69620,21 @@ which bees and get all 3 targets if
 				vic.status.TextWrapped = true
 				vic.status.Size = UDim2.new(1, -10, 0, 36)
 				if cfg.toys.altvic then vic.ready(true) end
+
+				-- Viet69: auto boss theo level ong trong hive.
+				local function hiveBox(title, key, lowest)
+					automatic.AddLabel(title)
+					automatic.AddTextBox(title, function(value)
+						cfg.combat[key] = math.max(math.floor(tonumber(value) or lowest), lowest)
+						saveConfig()
+					end, tostring(cfg.combat[key]), true, { Number = true, Size = 250 })
+				end
+
+				hiveBox("Tunnel Bear: level ong (0 = tắt)", "tblevel", 0)
+				hiveBox("Tunnel Bear: số ong đạt level", "tbcount", 1)
+				hiveBox("King Beetle: level ong (0 = tắt)", "kblevel", 0)
+				hiveBox("King Beetle: số ong đạt level", "kbcount", 1)
+				hiveBox("Coconut Crab: level Vicious Bee (0 = tắt)", "crabviclevel", 0)
 			end
 
 			do
