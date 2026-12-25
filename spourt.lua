@@ -68649,9 +68649,6 @@ which bees and get all 3 targets if
 				Bosses.AddSwitch("Wait For Baby Love", nil, "combat", "babylove")
 				Bosses.AddSwitch("Auto Kill Tunnel Bear", nil, "combat", "killtunnelbear")
 				Bosses.AddSwitch("Auto Kill King Beetle", nil, "combat", "killkingbeetle")
-				Bosses.AddSwitch("Auto King Beetle Amulet", nil, "amulet", "kb")
-				Bosses.AddSwitch("Auto Keep Old", nil, "amulet", "kb2")
-				Bosses.AddAmuletModal("King Beetle Amulet", "kb", true)
 				Monsters.AddSwitch("Auto Avoid Mobs", nil, "combat", "avoidmobs")
 				Monsters.AddSwitch("Auto Kill Aphid", nil, "combat", "killAphid")
 				Monsters.AddSwitch("Auto Kill Ladybug", nil, "combat", "killLadybug")
@@ -69635,6 +69632,10 @@ which bees and get all 3 targets if
 				hiveBox("King Beetle: level ong (0 = tắt)", "kblevel", 0)
 				hiveBox("King Beetle: số ong đạt level", "kbcount", 1)
 				hiveBox("Coconut Crab: level Vicious Bee (0 = tắt)", "crabviclevel", 0)
+
+				automatic.AddSwitch("Auto King Beetle Amulet", nil, "amulet", "kb")
+				automatic.AddSwitch("Auto Keep Old", nil, "amulet", "kb2")
+				automatic.AddAmuletModal("King Beetle Amulet", "kb", true)
 			end
 
 			do
