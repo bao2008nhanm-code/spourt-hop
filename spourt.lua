@@ -766,6 +766,7 @@ local cfg = {
 		nectarcondenser = false,
 		nectars = false,
 		altwealthclock = false,
+		althq = false,
 		altglue = false,
 		altvic = false,
 		altstingertarget = 200,
@@ -1468,7 +1469,7 @@ end
 	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
 	do
 		local configStore = { customKeys = { toys = {} } }
-		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "altglue", "altvic", "altstingertarget" }) do
+		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "althq", "altglue", "altvic", "altstingertarget" }) do
 			configStore.customKeys.toys[key] = cfg.toys[key]
 		end
 
@@ -1770,6 +1771,7 @@ do
 		["%.0f more needed"] = "Còn thiếu %.0f",
 		["Uses Autofarm and Combat level filters. Replaces continuous Vicious hunting and turns off at the Stinger target."] = "Cần bật Autofarm. Dùng bộ lọc cấp trong Combat, thay cho chế độ đánh Vic liên tục và tự tắt khi đủ Stinger.",
 		["Auto Vicious Bee"] = "Tự động Vicious Bee",
+		["Auto HQ Royal Jelly"] = "Tự dùng Jelly mở HQ đỏ và xanh",
 		["Auto Wealth Clock"] = "Tự động nhận Wealth Clock",
 		["Auto Wind Shrine"] = "Tự động hiến Wind Shrine",
 		["Auto Winter Memory Match"] = "Tự động Winter Memory Match",
@@ -67569,7 +67571,105 @@ do
 			render(snapshot(true))
 		end
 	end
-
+	do
+		local hq = { nextCheck = 0 }
+		toyUse.altHQ = hq
+		local common = { Basic=true, Bomber=true, Brave=true, Bumble=true, Cool=true, Hasty=true,
+			Looker=true, Rad=true, Rascal=true, Stubborn=true, Bubble=true, Bucko=true, Commander=true,
+			Demo=true, Exhausted=true, Fire=true, Frosty=true, Honey=true, Rage=true, Riley=true, Shocked=true }
+		local function status(text)
+			if hq.label then hq.label.Text = text end
+		end
+		local function stop(text)
+			cfg.toys.althq = false
+			if hq.switch then hq.switch.Set(false) end
+			status(text)
+			saveConfig()
+		end
+		local function door(name)
+			local gates = workspace:FindFirstChild("Gates")
+			local gate = gates and gates:FindFirstChild(name .. " HQ Gate")
+			local part = gate and gate:FindFirstChild("Door")
+			if part and part:IsA("BasePart") then return not part.CanCollide end
+		end
+		local function ready()
+			local red, blue = door("Red"), door("Blue")
+			if red == nil or blue == nil then status("Chờ dữ liệu cửa HQ") return end
+			if red and blue then stop("Đã mở cả hai nhà HQ") return end
+			if not cfg.autofarm.enabled then status("Cần bật Autofarm") return end
+			for _, name in ipairs({"Royal Jelly", "Mutations", "Gifted Basic", "Moon Amulet", "Star Amulet"}) do
+				if threads:Get("Auto " .. name) then status("Đang chờ Auto " .. name) return end
+			end
+			local data = gameApi:Cache()
+			if not data or type(data.Honeycomb) ~= "table" then status("Chờ dữ liệu tổ") return end
+			for _, key in ipairs({"RollToLegendary","RollToMythic","RollToMutation","RollToGifted"}) do
+				if data.Settings and data.Settings[key] then status("Tắt Auto Jelly trong game") return end
+			end
+			local count, cells, copies = 0, {}, {}
+			for col, column in pairs(data.Honeycomb) do
+				if type(column) ~= "table" then return end
+				for row, bee in pairs(column) do
+					local x = tonumber(string.match(tostring(col), "^x(%d+)$"))
+					local y = tonumber(string.match(tostring(row), "^y(%d+)$"))
+					if x and y and type(bee) == "table" and type(bee.Type) == "string" and bee.Type ~= "" and bee.Type ~= "Empty" then
+						count = count + 1
+						local kind = bee.Type:gsub(" ?Bee$", "")
+						copies[kind] = (copies[kind] or 0) + 1
+						local pos = x .. "," .. y
+						local cell = state.hive and state.hive.Cells:FindFirstChild("C" .. pos)
+						if common[kind] and cell and cell.CellType.Value == kind .. "Bee" and not cell:FindFirstChild("GiftedCell")
+							and not bee.Gifted and not bee.Mutation and not bee.Beequip and type(bee.Traits) == "table" and not next(bee.Traits) then
+							cells[pos] = {x=x, y=y, kind=kind}
+						end
+					end
+				end
+			end
+			if count < 25 then status("Chờ đủ ong: " .. count .. "/25") return end
+			local pick
+			for _, candidate in pairs(cells) do
+				if copies[candidate.kind] > 1 and (not pick or copies[candidate.kind] > copies[pick.kind] or (copies[candidate.kind] == copies[pick.kind] and (candidate.x < pick.x or (candidate.x == pick.x and candidate.y < pick.y)))) then
+					pick = candidate
+				end
+			end
+			if not pick then status("Chờ ong trùng loại phù hợp") return end
+			inventory.time["Royal Jelly"] = nil
+			if not inventory:Has({["Royal Jelly"]=1}) then status("Hết Royal Jelly") return end
+			status((red and "Đỏ ✓" or "Đỏ …") .. (blue and " · Xanh ✓" or " · Xanh …") .. " · Ô " .. pick.x .. "," .. pick.y)
+			return pick
+		end
+		function hq.step()
+			if not cfg.toys.althq or hq.busy or os.clock() < hq.nextCheck then return end
+			hq.nextCheck = os.clock() + 2
+			local pick = ready()
+			if not pick then return end
+			local spawn = localPlayer:FindFirstChild("SpawnPos")
+			if not spawn then return end
+			local home = spawn.Value.Position
+			if distanceTo(home, true) > 9 then
+				goTo(home, "Hive")
+				task.wait(0.5)
+			end
+			if not cfg.toys.althq or state.stop or state.fasttween or distanceTo(home, true) > 9 then return end
+			local fresh = ready()
+			if not fresh or fresh.x ~= pick.x or fresh.y ~= pick.y or fresh.kind ~= pick.kind or not cfg.toys.althq then return end
+			hq.busy = true
+			local ok, left, success, hive, found, uses = pcall(gameApi.Event, gameApi, "ConstructHiveCellFromEgg", pick.x, pick.y, "RoyalJelly", 1, false)
+			hq.busy = false
+			hq.nextCheck = os.clock() + 2
+			if not ok or not success or type(left) ~= "number" or type(hive) ~= "table" then
+				stop("Chưa xác nhận Jelly · Đã dừng")
+				return true
+			end
+			gameApi:CacheSet({"Eggs","RoyalJelly"}, left)
+			gameApi:CacheSet("Honeycomb", hive)
+			if found then gameApi:CacheSet("DiscoveredBees", found) end
+			if uses then gameApi:CacheSet({"Totals","EggUses"}, uses) end
+			gameApi.hiveAt = nil
+			inventory.time["Royal Jelly"] = nil
+			if door("Red") and door("Blue") then stop("Đã mở cả hai nhà HQ") end
+			return true
+		end
+	end
 	local function v134()
 		if cfg.beesmas.roboparty then
 			doRoboParty()
@@ -68135,6 +68235,7 @@ do
 					end
 
 					closePopups()
+					if cfg.toys.althq and toyUse.altHQ.step() then return end
 					if cfg.hive.autolevel and toyUse.hiveLevel.step() then return end
 					v127()
 					v134()
@@ -70396,6 +70497,15 @@ which bees and get all 3 targets if
 				automatic.AddSwitch("Auto Glue Dispenser", nil, "toys", "altglue", {
 					Tooltip = "Requires 20 bees and Goo Hotshot. Uses one Gumdrop to enter the lair, then respawns after collecting Glue.",
 				})
+
+				local hq = toyUse.altHQ
+				hq.switch = automatic.AddSwitch("Auto HQ Royal Jelly", function(on)
+					hq.nextCheck = 0
+					if hq.label then hq.label.Text = on and "Kiểm tra hai nhà HQ" or "Đã tắt" end
+				end, "toys", "althq", {
+					Tooltip = "Cần Autofarm và 25 ong. Mỗi lượt thay một ong trùng loại bằng Royal Jelly. Dừng khi mở cả hai HQ.",
+				})
+				hq.label = automatic.AddLabel("HQ · Cần 25 ong và Autofarm")
 
 				local vic = toyUse.altVic
 				automatic.AddLabel("Stinger target")
