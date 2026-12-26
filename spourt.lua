@@ -66858,7 +66858,7 @@ do
 
 		local function percent(s)
 			local n = tonumber(s:match("^(%d+%.?%d*)%%$"))
-			if n and n >= 100 and n < 1000 then return n end
+			if n and n >= 100 and n <= 133 then return n end
 		end
 
 		local function readPercent()
@@ -66890,14 +66890,72 @@ do
 			return found
 		end
 
-		local function bpt(force)
-			if force or os.clock() >= (level.scanAt or 0) then
+		local function moonBonus(amulets)
+			if type(amulets) ~= "table" then return nil end
+			local moon = amulets.Moon or amulets.MoonAmulet or amulets["Moon Amulet"]
+			if not moon then return 0 end
+			local ok, text = pcall(secureCall, gameApi.Amulets, moon)
+			if ok and type(text) == "string" and text ~= "" then
+				local s = clean(text)
+				local raw = s:match("(%d+%.?%d*)%%bondfromtreats?") or s:match("bondfromtreats?:?%+?(%d+%.?%d*)%%")
+				if raw then return tonumber(raw) end
+			end
+			if type(moon.Mods) ~= "table" then return nil end
+			for _, mod in pairs(moon.Mods) do
+				local key = clean(tostring(mod.Type or "")):gsub("_", "")
+				if key == "bondfromtreats" or key == "bondfromtreat" or key == "treatbond" then
+					local v = tonumber(mod.Value)
+					if not v then return nil end
+					if (v > 1 and v <= 1.1) or (v == 1 and mod.Op == "Mul") then v = v - 1 end
+					if v >= 0 and v <= 0.1 + 1e-10 then v = v * 100 end
+					return math.floor(v * 1000000 + 0.5) / 1000000
+				end
+			end
+			if ok and type(text) == "string" and text ~= "" and not clean(text):find("bondfromtreat") then return 0 end
+			if not next(moon.Mods) then return 0 end
+		end
+
+		local function bonuses(data)
+			local moon = moonBonus(data.Amulets)
+			if not moon or not (moon >= 0 and moon <= 10) then return end
+			local puppy, antlers = 0, 0
+			for _, column in pairs(data.Honeycomb) do
+				for _, bee in pairs(column) do
+					if type(bee) == "table" and clean(tostring(bee.Type)):gsub("bee$", "") == "puppy" then
+						if type(bee.Traits) ~= "table" and type(bee.Gifted) ~= "boolean" then return end
+						if bee.Gifted == true then puppy = 20 end
+						for _, trait in pairs(bee.Traits or {}) do
+							if trait == "Gifted" then puppy = 20 end
+						end
+						for _, equip in pairs(bee.Equips or {}) do
+							local def = equip
+							if type(equip) == "table" and equip.GetTypeDef then
+								def = secureCall(equip.GetTypeDef, equip)
+							end
+							local name = type(def) == "string" and def or def.DisplayName or def.Name or def.Type
+							if type(name) ~= "string" then return end
+							if clean(name):match("^reindeerantlers?$") then antlers = 3 end
+						end
+					end
+				end
+			end
+			return 100 + puppy + moon + antlers, string.format("Gifted Puppy +%d%% · Moon +%g%% · Antlers +%d%%", puppy, moon, antlers)
+		end
+
+		local function bpt(force, data)
+			local valid, calculated, detail = pcall(bonuses, data)
+			if not valid then calculated, detail = nil, nil end
+			if force or calculated ~= level.calculated or os.clock() >= (level.scanAt or 0) then
 				local ok, value, conflict = pcall(readPercent)
 				level.scanAt = os.clock() + 3
-				level.live = ok and value or nil
-				if level.live or conflict then level.manual = nil end
-				level.conflict = conflict
+				level.uiRate = ok and value or nil
+				level.uiConflict = conflict
 			end
+			level.calculated, level.detail = calculated, detail
+			local shown = level.uiRate
+			level.conflict = level.uiConflict or (shown and calculated and math.abs(shown - calculated) > 0.00001)
+			level.live = calculated or shown
+			if level.live or level.conflict then level.manual = nil end
 			local pct = level.live or level.manual
 			if pct and not level.conflict then return pct / 10 end
 		end
@@ -66915,7 +66973,7 @@ do
 			if not ok or type(data) ~= "table" or type(data.Honeycomb) ~= "table" then return nil end
 			local target = goalNumber(cfg.hive.leveltarget) or 11
 			local wanted = selectedPositions()
-			local rate = bpt(force)
+			local rate = bpt(force, data)
 			local info = { data = data, rate = rate, count = 0, selected = 0, done = 0, totalNeed = 0, bees = {}, missing = false, target = target, hasSelection = hasSelection() }
 			if type(data.Eggs) == "table" then info.treats = tonumber(data.Eggs.Treat or 0) end
 			for col, cells in pairs(data.Honeycomb) do
@@ -66982,6 +67040,7 @@ do
 			else
 				table.insert(lines, "Bond From Treats: —")
 			end
+			if level.detail then table.insert(lines, level.detail) end
 			local selection
 			if cfg.hive.levelall then
 				selection = string.format(tr("Selected: All (%d bees)"), info and info.selected or 0)
@@ -67026,15 +67085,29 @@ do
 			elseif cfg.hive.autolevel and not cfg.autofarm.enabled then
 				status = tr("Enable Autofarm")
 			elseif not rate then
-				status = "Mở bảng chỉ số để đọc Bond From Treats hoặc nhập % tổng."
-				elseif level.purchase then
-					status = "Chờ xác nhận mua Treat"
-				elseif info.short > 0 and not cfg.hive.autobuy then
-					status = "Chờ đủ Treat hoặc bật Auto Buy Treats"
-				elseif info.short > 0 and not info.buyCost then
-					status = tr("Cannot read Treat price")
-				elseif info.short > 0 and info.honey < info.buyCost then
-					status = "Đang farm Honey cho toàn bộ mục tiêu"
+				status = level.conflict and "Chỉ số Bond không khớp. Tạm dừng mua và nâng." or "Mở bảng chỉ số để đọc Bond From Treats hoặc nhập % tổng."
+			elseif level.purchase then
+				local order = level.purchase
+				local elapsed = math.floor(os.clock() - order.at)
+				if elapsed < 15 then
+					status = string.format("Chờ xác nhận %d/15 giây · Kho %.0f/%.0f Treat", elapsed, info.treats, order.expected)
+				elseif info.honey and info.honey < order.honey then
+					status = "Honey đã giảm. Chờ kho cập nhật, không mua lại."
+				elseif info.treats ~= order.before then
+					status = "Kho thay đổi nhưng chưa đủ Treat. Đang kiểm tra lại."
+				else
+					status = "Chưa xác nhận được. Kiểm tra kho và Honey trước khi cho phép mua lại."
+				end
+			elseif info.short > 0 and not cfg.hive.autobuy then
+				status = "Chờ đủ Treat hoặc bật Auto Buy Treats"
+			elseif info.short > 0 and not info.buyCost then
+				status = tr("Cannot read Treat price")
+			elseif info.short > 0 and info.honey < info.buyCost then
+				status = "Đang farm Honey cho toàn bộ mục tiêu"
+			elseif info.short > 0 and level.retryAt and os.clock() < level.retryAt then
+				status = "Shop từ chối. Sẽ kiểm tra lại sau 15 giây."
+			elseif info.short > 0 then
+				status = "Đủ Honey, chuẩn bị đi mua Treat"
 			elseif info.unconfirmed then
 				status = tr("Waiting for updated bee bond")
 			elseif info.job then
@@ -67077,7 +67150,11 @@ do
 
 		local function findPartPosition(model)
 			if model:IsA("BasePart") then return model.Position end
-			if model.PrimaryPart then return model.PrimaryPart.Position end
+			for _, key in ipairs({ "Platform", "Pad", "ShopPad", "Trigger" }) do
+				local part = model:FindFirstChild(key, true)
+				if part and part:IsA("BasePart") then return part.Position end
+			end
+			if model:IsA("Model") and model.PrimaryPart then return model.PrimaryPart.Position end
 			for _, child in ipairs(model:GetChildren()) do
 				if child:IsA("BasePart") then return child.Position end
 			end
@@ -67089,7 +67166,9 @@ do
 			local ok, shops = pcall(function() return workspace.Shops:GetChildren() end)
 			if ok then
 				for _, shop in ipairs(shops) do
-					if string.find(string.lower(shop.Name), "treat", 1, true) then
+					local items = shop.FindFirstChild and shop:FindFirstChild("Items")
+					if clean(shop.Name):match("^treats?shop$") or clean(shop.Name) == "treat" or clean(shop.Name) == "treats"
+						or (items and items:FindFirstChild("Treat")) then
 						local fine, pos = pcall(findPartPosition, shop)
 						if fine and pos then return pos, shop.Name end
 					end
@@ -67129,21 +67208,36 @@ do
 			if not canBuy(info) then return end
 			local pos, name = treatShopPosition()
 			if not pos then level.status.Text = Viet69I18n.tr("Treat Shop not found") return end
-			if not pcall(goTo, pos, name or "Treat Shop") or not active() then return end
+			level.status.Text = "Đang đến Treat Shop"
+			local arrived = pcall(goTo, pos, name or "Treat Shop")
+			if not active() then return end
+			if not arrived or distanceTo(pos, true) > 12 then
+				level.status.Text = "Chưa đến được điểm mua Treat"
+				return
+			end
+			task.wait(0.35)
 			local fresh = snapshot(true)
 			render(fresh)
 			if not canBuy(fresh) or fresh.target ~= info.target or fresh.selected ~= info.selected
 				or fresh.rate ~= info.rate or fresh.short ~= info.short or fresh.buyCost ~= info.buyCost
 				or fresh.job.name ~= info.job.name or fresh.job.x ~= info.job.x or fresh.job.y ~= info.job.y or distanceTo(pos,true) > 12 then return end
-			level.purchase = fresh.treats + fresh.short
+			local order = { at = os.clock(), before = fresh.treats, expected = fresh.treats + fresh.short, honey = fresh.honey }
+			level.purchase = order
+			level.status.Text = "Đã gửi yêu cầu mua Treat"
 			local ok, result = pcall(gameApi.Event, gameApi, "ItemPackageEvent", "Purchase", fresh.package)
 			if ok and result == false then
 				level.purchase = nil
-				level.nextCheck = os.clock() + 15
-				level.status.Text = Viet69I18n.tr("Treat purchase not confirmed")
+				level.retryAt = os.clock() + 15
+				level.nextCheck = level.retryAt
+				level.status.Text = "Shop từ chối. Sẽ kiểm tra lại sau 15 giây."
+				return
 			end
+			-- A missing response is not a rejection. Verify the inventory before another order.
 			inventory.time.Treat = nil
+			level.nextCheck = 0
+			order.refreshAt = os.clock() + 1
 			pcall(gameApi.CacheUpdate, gameApi)
+			return true
 		end
 		local function goHome()
 			local spawn = localPlayer:FindFirstChild("SpawnPos")
@@ -67157,8 +67251,16 @@ do
 		end
 
 		local function plan(force)
+			local order = level.purchase
+			if order and os.clock() >= (order.refreshAt or order.at + 2) then
+				order.refreshAt = os.clock() + (os.clock() - order.at < 15 and 3 or 10)
+				inventory.time.Treat = nil
+				pcall(gameApi.CacheUpdate, gameApi)
+			end
 			local info = snapshot(force)
-			if level.purchase and info and info.treats and info.treats >= level.purchase then level.purchase = nil end
+			if order and info and info.treats and (info.treats >= order.expected or info.short == 0) then
+				level.purchase = nil
+			end
 			render(info)
 			if not info or not active() then return nil end
 			if info.rate and not info.unconfirmed then level.pending = nil end
@@ -67177,8 +67279,8 @@ do
 			local info = plan()
 			if not info or not info.job or not info.treats or info.unconfirmed or level.purchase then return end
 			if info.short > 0 then
-				buyTreats(info)
-				return
+				if level.retryAt and os.clock() < level.retryAt then return end
+				return buyTreats(info)
 			end
 			if not goHome() or not active() then return end
 			info = plan(true)
@@ -67261,7 +67363,7 @@ do
 			folder.AddLabel("Bond From Treats (%) · Auto")
 			folder.AddTextBox("Nhập tổng % nếu thiếu, ví dụ 120", function(value)
 				local n = percent(clean(value):gsub("%%$", "") .. "%")
-				if not n then level.manual = nil render(snapshot(true)) notify("Nhập tổng % từ 100, ví dụ 120.") return end
+				if not n then level.manual = nil render(snapshot(true)) notify("Nhập tổng % từ 100 đến 133, ví dụ 120.") return end
 				level.manual = n
 				level.nextCheck = 0
 				render(snapshot(true))
@@ -67283,6 +67385,23 @@ do
 			end, "hive", "autolevel", {
 				Tooltip = "Feeds the selected bees with Treats in your bag until Target level. Requires Autofarm.",
 			})
+			folder.AddButton("Đã kiểm tra · Cho phép mua lại", function()
+				local order = level.purchase
+				if not order or os.clock() - order.at < 15 then
+					notify("Chỉ dùng khi đơn chưa xác nhận sau 15 giây.")
+					return
+				end
+				order.refreshAt = 0
+				local info = plan(true)
+				if not info or level.purchase ~= order then return end
+				if not info.honey or info.honey < order.honey or info.treats ~= order.before then
+					notify("Kho hoặc Honey đã thay đổi. Không gửi lại đơn.")
+					return
+				end
+				level.purchase = nil
+				level.nextCheck = 0
+				render(info)
+			end, 250)
 			folder.AddSwitch("Auto Buy Treats", function() level.nextCheck = 0 if level.status then render(snapshot(true)) end end, "hive", "autobuy", {
 				Tooltip = "Buys the full Treat shortfall at the Treat Shop only when honey covers it, then levels the selected bees to Target level. Requires Auto Level Up and Autofarm.",
 			})
