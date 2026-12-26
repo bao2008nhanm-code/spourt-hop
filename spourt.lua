@@ -467,6 +467,7 @@ local cfg = {
 		autobuy = false,
 		leveltarget = 11,
 		levelcount = false,
+		levelsteps = false,
 		levelall = false,
 		levelpos = false,
 		bondpertreat = false,
@@ -66977,6 +66978,30 @@ do
 		local function readHive(force)
 			local ok, data = pcall(gameApi.Cache, gameApi)
 			if not ok or type(data) ~= "table" or type(data.Honeycomb) ~= "table" then return nil end
+			local stages = cfg.hive.levelsteps
+			if type(stages) == "table" then
+				local size = 0
+				for _, cells in pairs(data.Honeycomb) do
+					if type(cells) ~= "table" then return nil end
+					for _, bee in pairs(cells) do
+						if type(bee) ~= "table" then return nil end
+						if next(bee) and bee.Type ~= "Empty" and bee.Type ~= "" then size = size + 1 end
+					end
+				end
+				local best, first
+				for n = 9, 22 do
+					local threshold = stages[tostring(n)]
+					if threshold then
+						if type(threshold) ~= "number" or threshold % 1 ~= 0 or threshold < 1 or threshold > 50 then return nil end
+						if not first or threshold < stages[tostring(first)] then first = n end
+						if size >= threshold then best = n end
+					end
+				end
+				if not first then return nil end
+				cfg.hive.leveltarget = best or first
+				cfg.hive.levelcount = stages[tostring(best or first)]
+				cfg.hive.levelall = true
+			end
 			local target = goalNumber(cfg.hive.leveltarget) or 11
 			local wanted = selectedPositions()
 			local rate = bpt(force, data)
@@ -67090,6 +67115,14 @@ do
 				status = cfg.hive.levelcount and string.format("Chờ đủ ong trong tổ · %d/%d", info.count, cfg.hive.levelcount) or tr("Waiting for selected bees")
 			elseif info.selected > 0 and info.done >= info.selected then
 				status = tr("All level goals reached")
+				if cfg.hive.levelsteps then
+					local nextCount, nextLevel
+					for n = info.target + 1, 22 do
+						local threshold = cfg.hive.levelsteps[tostring(n)]
+						if threshold and (not nextCount or threshold <= nextCount) then nextCount, nextLevel = threshold, n end
+					end
+					status = nextCount and string.format("Đã đạt Lv %d · Chờ %d/%d ong để lên Lv %d", info.target, info.count, nextCount, nextLevel) or "Đã đủ cấp · Theo dõi ong mới"
+				end
 			elseif cfg.hive.autolevel and not cfg.autofarm.enabled then
 				status = tr("Enable Autofarm")
 			elseif not rate then
@@ -67106,6 +67139,8 @@ do
 				else
 					status = "Chưa xác nhận được. Kiểm tra kho và Honey trước khi cho phép mua lại."
 				end
+			elseif info.unconfirmed then
+				status = tr("Waiting for updated bee bond")
 			elseif info.short > 0 and not cfg.hive.autobuy then
 				status = "Chờ đủ Treat hoặc bật Auto Buy Treats"
 			elseif info.short > 0 and not info.buyCost then
@@ -67116,8 +67151,6 @@ do
 				status = "Shop từ chối. Sẽ kiểm tra lại sau 15 giây."
 			elseif info.short > 0 then
 				status = "Đủ Honey, chuẩn bị đi mua Treat"
-			elseif info.unconfirmed then
-				status = tr("Waiting for updated bee bond")
 			elseif info.job then
 				status = string.format(tr("%s needs %.0f Treats. Owned %.0f"), info.job.name, info.job.need, info.treats)
 			end
@@ -67178,6 +67211,7 @@ do
 					if clean(shop.Name):match("^treats?shop$") or clean(shop.Name) == "treat" or clean(shop.Name) == "treats"
 						or (items and items:FindFirstChild("Treat")) then
 						local fine, pos = pcall(findPartPosition, shop)
+						if locations and typeof and typeof(locations[shop.Name]) == 'Vector3' then return locations[shop.Name], shop.Name end
 						if fine and pos then return pos, shop.Name end
 					end
 				end
@@ -67217,7 +67251,14 @@ do
 			local pos, name = treatShopPosition()
 			if not pos then level.status.Text = Viet69I18n.tr("Treat Shop not found") return end
 			level.status.Text = "Đang đến Treat Shop"
-			local arrived = pcall(goTo, pos, name or "Treat Shop")
+			local arrived = false
+			for attempt = 1, 3 do
+				if not active() then return end
+				if distanceTo(pos, true) <= 9 then arrived = true break end
+				pcall(goTo, pos, name or "Treat Shop")
+				if distanceTo(pos, true) <= 12 then arrived = true break end
+				if attempt < 3 then task.wait(0.4) end
+			end
 			if not active() then return end
 			if not arrived or distanceTo(pos, true) > 12 then
 				level.status.Text = "Chưa đến được điểm mua Treat"
@@ -67266,6 +67307,11 @@ do
 				pcall(gameApi.CacheUpdate, gameApi)
 			end
 			local info = snapshot(force)
+			if info and info.unconfirmed and not order and os.clock() >= (level.refreshBondAt or 0) then
+				level.refreshBondAt = os.clock() + 5
+				pcall(gameApi.CacheUpdate, gameApi)
+				info = snapshot(true)
+			end
 			if order and info and info.treats and (info.treats >= order.expected or info.short == 0) then
 				level.purchase = nil
 			end
@@ -67274,7 +67320,7 @@ do
 			if info.rate and not info.unconfirmed then level.pending = nil end
 			if not info.hasSelection or info.missing then return nil end
 			if info.selected > 0 and info.done >= info.selected then
-				if info.treats and level.switch then level.switch.Set(false) end
+				if not cfg.hive.levelsteps and info.treats and level.switch then level.switch.Set(false) end
 				return nil
 			end
 			return info
@@ -67310,25 +67356,51 @@ do
 		function level.bind(folder)
 			local input = tostring(cfg.hive.leveltarget)
 			local box
-			folder.AddButton("Chọn cấp & số ong · Configure Amulet", function()
+			folder.AddButton("Configure Amulet", function()
 				local old = ScreenGui:FindFirstChild("Modal")
 				if old then old:Destroy() end
 				local modal = uiParts.modal:Clone()
 				local body = modal.Box
-				body.Size = UDim2.new(1, 0, 1, -50)
-				body.Search:Destroy()
-				body:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 6)
-				local title = uiParts.label:Clone()
-				title.Parent = body
-				local target = math.max(9, cfg.hive.leveltarget)
-				local count = cfg.hive.levelcount or 1
-				local switches, values = {}, {}
+				body.Size = UDim2.new(1, 0, 1, -35)
+				body.Search.Title.Text = "Hive Level Up"
+				body.Search.TextBox:Destroy()
+				local pools = {}
+				local dropdown = uiParts.dropdown:Clone()
+				dropdown.LayoutOrder = 1
+				dropdown.Parent = body
+				local opened = false
+				local function toggle(open)
+					opened = open
+					dropdown.Size = UDim2.new(1, 0, 0, open and 100 or 20)
+					dropdown.Box.Size = UDim2.new(1, 0, 1, open and -25 or -20)
+					dropdown.TextButton.Indicator.Rotation = open and 90 or -90
+				end
+				toggle(false)
+				dropdown.TextButton.Text = "   Cấp ong: Tất cả"
+				dropdown.TextButton.Activated:Connect(function() toggle(not opened) end)
+				for i, name in ipairs({"Tất cả", "Lv 9–15", "Lv 16–22"}) do
+					local option = uiParts.button:Clone()
+					option.Text = "   " .. name
+					option.TextXAlignment = Enum.TextXAlignment.Left
+					option.Size = UDim2.new(1, 0, 0, 22)
+					option.LayoutOrder = i
+					option.BackgroundTransparency = 1
+					option.ZIndex = 2
+					option.Parent = dropdown.Box.Objects
+					option.Activated:Connect(function()
+						dropdown.TextButton.Text = "   Cấp ong: " .. name
+						for n, pool in pairs(pools) do
+							pool.Visible = i == 1 or (i == 2 and n <= 15) or (i == 3 and n >= 16)
+						end
+						toggle(false)
+					end)
+				end
+				local switches, values, checked = {}, {}, {}
+				local saved = cfg.hive.levelsteps
 				local drag
-				local function selectLevel(n)
-					target, count = n, values[n]
-					title.Text = string.format("Hive Level Up · Lv %d · ≥ %d ong", n, count)
-					for k, sw in pairs(switches) do
-						sw.Text = k == n and "✓" or ""
+				local function refreshChecks()
+					for n, sw in pairs(switches) do
+						sw.Text = checked[n] and "✓" or ""
 					end
 				end
 				local function moveSlider(x)
@@ -67339,23 +67411,42 @@ do
 					values[drag.n] = amount
 					bar.Value.Text = tostring(amount)
 					bar.Indicator.Size = UDim2.new((amount-1)/49, 0, 1, 0)
-					selectLevel(drag.n)
+					checked[drag.n] = true refreshChecks()
 				end
 				for n = 9, 22 do
 					local row = uiParts.switch:Clone()
-					row.LayoutOrder = n
-					row.Size = UDim2.new(1, 0, 0, 66)
-					row.Parent = body
+					local offset = n == 9 and 0 or 20
+					local pool = Instance.new("Frame")
+					pool.Name = "Frame"
+					pool.BackgroundTransparency = 1
+					pool.BorderSizePixel = 0
+					pool.LayoutOrder = n
+					pool.Size = UDim2.new(1, 0, 0, offset + 60)
+					pool.Parent = body
+					pools[n] = pool
+					local label = uiParts.label:Clone()
+					label.TextSize = 14
+					label.Text = "Pool " .. (n-8)
+					label.Position = UDim2.new(0, 0, 0, offset)
+					label.Parent = pool
+					row.Name = "Frame"
+					row.Position = UDim2.new(0, 0, 0, offset + 15)
+					row.Size = UDim2.new(1, 0, 0, 45)
+					row.Parent = pool
 					local sw = row.Switch
 					switches[n] = sw
 					sw.Title.Text = "Lv " .. n
-					sw.Activated:Connect(function() selectLevel(n) end)
+					sw.Activated:Connect(function() checked[n] = not checked[n] refreshChecks() end)
 					local bar = uiParts.slider:Clone()
-					bar.Position = UDim2.new(0, 0, 0, 28)
-					bar.Size = UDim2.new(1, 0, 0, 30)
+					bar.Position = UDim2.new(0, 0, 0, 25)
+					bar.Size = UDim2.new(1, 0, 0, 20)
 					bar.Title.Text = "   Số ong tối thiểu"
 					bar.Title.TextXAlignment = Enum.TextXAlignment.Left
 					bar.Title.Position = UDim2.new(0, 0, 0.5, -10)
+					local old = saved and saved[tostring(n)]
+					if not saved and n == cfg.hive.leveltarget then old = cfg.hive.levelcount end
+					checked[n] = old and true or false
+					local count = old or math.min(50, 25 + (n-9)*5)
 					values[n] = count
 					bar.Value.Text = tostring(count)
 					bar.Indicator.Size = UDim2.new((count-1)/49, 0, 1, 0)
@@ -67368,7 +67459,7 @@ do
 						moveSlider(event.Position.X)
 					end)
 				end
-				selectLevel(target)
+				refreshChecks()
 				local changed = UserInputService.InputChanged:Connect(function(event)
 					if drag and (event == drag.event or (not drag.touch and event.UserInputType == Enum.UserInputType.MouseMovement)) then
 						moveSlider(event.Position.X)
@@ -67385,17 +67476,23 @@ do
 					ended:Disconnect()
 				end)
 				local close = modal.Close
-				close.Position = UDim2.new(0, 10, 1, -44)
-				close.Size = UDim2.new(0, 74, 0, 36)
-				close.Activated:Connect(function() modal:Destroy() end)
-				local apply = uiParts.button:Clone()
-				apply.Position = UDim2.new(0, 92, 1, -44)
-				apply.Size = UDim2.new(1, -102, 0, 36)
-				apply.Text = "Lưu mục tiêu"
-				apply.Parent = modal
-				apply.Activated:Connect(function()
-					cfg.hive.levelcount = count
+				close.Activated:Connect(function()
+					local stages, target = {}, nil
+					for n = 9, 22 do
+						if checked[n] then
+							stages[tostring(n)] = values[n]
+							target = target or n
+						end
+					end
+					if not target then
+						modal:Destroy()
+						return
+					end
+					cfg.hive.levelsteps = stages
+					cfg.hive.levelcount = values[target]
 					cfg.hive.leveltarget = target
+					local current = snapshot(true)
+					target = current and current.target or target
 					cfg.hive.levelpos, cfg.hive.levelall = false, true
 					input = tostring(target)
 					if box then box.Set(input) end
@@ -67405,7 +67502,7 @@ do
 					render(snapshot(true))
 				end)
 				modal.Parent = ScreenGui
-			end, 250)
+			end, 130)
 			local function tr(text) return Viet69I18n.tr(text) end
 			local function notify(text) ui.Notify("Hive Level Up", tr(text)) end
 			local function firstOccupied()
@@ -67435,6 +67532,7 @@ do
 					return type(cfg.hive.levelpos) == "table" and cfg.hive.levelpos[pos] == true
 				end,
 				OnSelect = function(pos)
+					cfg.hive.levelsteps = false
 					cfg.hive.levelcount, cfg.hive.levelall = false, false
 					cfg.hive.levelpos = { [pos] = true }
 					cfg.hive.bee = pos
@@ -67443,6 +67541,7 @@ do
 					render(snapshot(true))
 				end,
 				OnAll = function()
+					cfg.hive.levelsteps = false
 					cfg.hive.levelcount, cfg.hive.levelall = false, true
 					cfg.hive.levelpos = false
 					cfg.hive.bee = firstOccupied()
@@ -67459,6 +67558,7 @@ do
 					notify(string.format(tr("Enter a level from 2 to %d."), 22))
 					return
 				end
+				cfg.hive.levelsteps = false
 				cfg.hive.leveltarget = n
 				box.Set(tostring(n))
 				level.nextCheck = 0
@@ -67579,7 +67679,6 @@ do
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
-		if cfg.hive.autolevel and toyUse.hiveLevel.step() then return end
 		if toys.altwealthclock then toyUse:Do("Wealth Clock") end
 		if toys.altglue then toyUse:Do("Glue Dispenser") end
 
@@ -68087,6 +68186,7 @@ do
 					end
 
 					closePopups()
+					if cfg.hive.autolevel and toyUse.hiveLevel.step() then return end
 					v127()
 					v134()
 				end)
