@@ -466,6 +466,7 @@ local cfg = {
 		autolevel = false,
 		autobuy = false,
 		leveltarget = 11,
+		levelcount = false,
 		levelall = false,
 		levelpos = false,
 		bondpertreat = false,
@@ -66819,7 +66820,7 @@ do
 
 		local function goalNumber(value)
 			local n = Viet69Blender.batch.amount(value)
-			if n and n >= 2 and n <= #questData.bond + 1 then return n end
+			if n and n >= 2 and n <= 22 then return n end
 		end
 
 		local function selectedPositions()
@@ -66835,7 +66836,12 @@ do
 
 		function level.restore()
 			local settings = cfg.hive
-			if not goalNumber(settings.leveltarget) then settings.leveltarget = 11 end
+			local target = goalNumber(settings.leveltarget)
+			local count = settings.levelcount and Viet69Blender.batch.amount(settings.levelcount)
+			if not target or (settings.levelcount and (not count or count > 50)) then settings.autolevel = false end
+			settings.leveltarget = target or 11
+			settings.levelcount = count and count <= 50 and count or false
+			if settings.levelcount then settings.levelall, settings.levelpos = true, false end
 			settings.bondpertreat = false -- Never reuse a stale rate from an earlier session.
 			settings.levelall = settings.levelall == true
 			local pos = {}
@@ -67003,7 +67009,7 @@ do
 				end
 			end
 			if info.count == 0 or info.count < (state.bees or 0) then return nil end
-			if info.hasSelection and info.selected == 0 then info.missing = true end
+			if (info.hasSelection and info.selected == 0) or (cfg.hive.levelcount and info.count < cfg.hive.levelcount) then info.missing = true end
 			for _, bee in ipairs(info.bees) do
 				local pick = info.pick
 				if not pick or bee.remain < pick.remain or (bee.remain == pick.remain and (bee.x < pick.x or bee.x == pick.x and bee.y < pick.y)) then
@@ -67042,7 +67048,9 @@ do
 			end
 			if level.detail then table.insert(lines, level.detail) end
 			local selection
-			if cfg.hive.levelall then
+			if cfg.hive.levelcount then
+				selection = string.format("Cả tổ · tối thiểu %d ong", cfg.hive.levelcount)
+			elseif cfg.hive.levelall then
 				selection = string.format(tr("Selected: All (%d bees)"), info and info.selected or 0)
 			elseif type(cfg.hive.levelpos) == "table" and next(cfg.hive.levelpos) then
 				selection = string.format(tr("Selected: position %s"), next(cfg.hive.levelpos))
@@ -67079,7 +67087,7 @@ do
 			elseif not info or not info.treats then
 				status = tr("Hive data is not available yet.")
 			elseif info.missing then
-				status = tr("Waiting for selected bees")
+				status = cfg.hive.levelcount and string.format("Chờ đủ ong trong tổ · %d/%d", info.count, cfg.hive.levelcount) or tr("Waiting for selected bees")
 			elseif info.selected > 0 and info.done >= info.selected then
 				status = tr("All level goals reached")
 			elseif cfg.hive.autolevel and not cfg.autofarm.enabled then
@@ -67299,6 +67307,40 @@ do
 			return true
 		end
 
+		local function choiceGrid(parent, title, first, last, initial, onChange)
+			local label = uiParts.label:Clone()
+			label.Text = title
+			label.Parent = parent
+			local panel = Instance.new("Frame")
+			panel.BackgroundTransparency = 1
+			panel.Size = UDim2.new(1, 0, 0, math.ceil((last-first+1)/5)*40)
+			panel.Parent = parent
+			local grid = Instance.new("UIGridLayout")
+			grid.CellSize = UDim2.new(0.2, -5, 0, 36)
+			grid.CellPadding = UDim2.new(0, 4, 0, 4)
+			grid.SortOrder = Enum.SortOrder.LayoutOrder
+			grid.FillDirectionMaxCells = 5
+			grid.Parent = panel
+			local entries = {}
+			local function choose(value)
+				for n, button in pairs(entries) do
+					local checked = n == value
+					button.Text = (checked and "✓ " or "") .. n
+					button.BackgroundColor3 = checked and Color3.fromRGB(35, 133, 94) or Color3.fromRGB(58, 60, 68)
+				end
+				onChange(value)
+			end
+			for n = first, last do
+				local button = uiParts.button:Clone()
+				button.LayoutOrder = n
+				button.Activated:Connect(function() choose(n) end)
+				entries[n] = button
+				button.Parent = panel
+			end
+			choose(initial)
+		end
+
+
 		function level.bind(folder)
 			local input = tostring(cfg.hive.leveltarget)
 			local function tr(text) return Viet69I18n.tr(text) end
@@ -67330,7 +67372,7 @@ do
 					return type(cfg.hive.levelpos) == "table" and cfg.hive.levelpos[pos] == true
 				end,
 				OnSelect = function(pos)
-					cfg.hive.levelall = false
+					cfg.hive.levelcount, cfg.hive.levelall = false, false
 					cfg.hive.levelpos = { [pos] = true }
 					cfg.hive.bee = pos
 					saveConfig()
@@ -67338,7 +67380,7 @@ do
 					render(snapshot(true))
 				end,
 				OnAll = function()
-					cfg.hive.levelall = true
+					cfg.hive.levelcount, cfg.hive.levelall = false, true
 					cfg.hive.levelpos = false
 					cfg.hive.bee = firstOccupied()
 					saveConfig()
@@ -67351,7 +67393,7 @@ do
 			folder.AddButton("Save target level", function()
 				local n = goalNumber(input)
 				if not n then
-					notify(string.format(tr("Enter a level from 2 to %d."), #questData.bond + 1))
+					notify(string.format(tr("Enter a level from 2 to %d."), 22))
 					return
 				end
 				cfg.hive.leveltarget = n
@@ -67360,6 +67402,51 @@ do
 				saveConfig()
 				render(snapshot(true))
 			end, 250)
+			folder.AddButton("Configure Amulet", function()
+				local old = ScreenGui:FindFirstChild("Modal")
+				if old then old:Destroy() end
+				local modal = uiParts.modal:Clone()
+				local body = modal.Box
+				body.Size = UDim2.new(1, 0, 1, -50)
+				body.Search:Destroy()
+				body:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 6)
+				local title = uiParts.label:Clone()
+				title.Parent = body
+				local target, count = cfg.hive.leveltarget, cfg.hive.levelcount or 1
+				local function preview()
+					title.Text = string.format("Hive Level Up · ≥ %d ong · Cấp %d", count, target)
+				end
+				choiceGrid(body, "Cấp mục tiêu", 2, 22, target, function(n)
+					target = n
+					preview()
+				end)
+				choiceGrid(body, "Số ong tối thiểu để nâng cả tổ", 1, 50, count, function(n)
+					count = n
+					preview()
+				end)
+				local close = modal.Close
+				close.Position = UDim2.new(0, 10, 1, -44)
+				close.Size = UDim2.new(0, 74, 0, 36)
+				close.Activated:Connect(function() modal:Destroy() end)
+				local apply = uiParts.button:Clone()
+				apply.Position = UDim2.new(0, 92, 1, -44)
+				apply.Size = UDim2.new(1, -102, 0, 36)
+				apply.Text = "Lưu mục tiêu"
+				apply.Parent = modal
+				apply.Activated:Connect(function()
+					cfg.hive.levelcount = count
+					cfg.hive.leveltarget = target
+					cfg.hive.levelpos, cfg.hive.levelall = false, true
+					input = tostring(target)
+					box.Set(input)
+					saveConfig()
+					level.nextCheck = 0
+					modal:Destroy()
+					render(snapshot(true))
+				end)
+				modal.Parent = ScreenGui
+			end, 250)
+
 			folder.AddLabel("Bond From Treats (%) · Auto")
 			folder.AddTextBox("Nhập tổng % nếu thiếu, ví dụ 120", function(value)
 				local n = percent(clean(value):gsub("%%$", "") .. "%")
