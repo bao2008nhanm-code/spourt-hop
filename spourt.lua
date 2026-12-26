@@ -468,8 +468,6 @@ local cfg = {
 		leveltarget = 11,
 		levelcount = false,
 		levelsteps = false,
-		levelall = false,
-		levelpos = false,
 		bondpertreat = false,
 		bee = false,
 		mutas3 = false,
@@ -66834,36 +66832,35 @@ do
 			if n and n >= 2 and n <= 22 then return n end
 		end
 
-		local function selectedPositions()
-			if cfg.hive.levelall then return true end
-			if type(cfg.hive.levelpos) == "table" then return cfg.hive.levelpos end
-			return {}
-		end
-
 		local function hasSelection()
-			if cfg.hive.levelall then return true end
-			return type(cfg.hive.levelpos) == "table" and next(cfg.hive.levelpos) ~= nil
+			local stages = cfg.hive.levelsteps
+			if type(stages) ~= "table" then return false end
+			for n = 9, 22 do
+				if stages[tostring(n)] then return true end
+			end
+			return false
 		end
 
 		function level.restore()
 			local settings = cfg.hive
-			local target = goalNumber(settings.leveltarget)
-			local count = settings.levelcount and Viet69Blender.batch.amount(settings.levelcount)
-			if not target or (settings.levelcount and (not count or count > 50)) then settings.autolevel = false end
-			settings.leveltarget = target or 11
-			settings.levelcount = count and count <= 50 and count or false
-			if settings.levelcount then settings.levelall, settings.levelpos = true, false end
-			settings.bondpertreat = false -- Never reuse a stale rate from an earlier session.
-			settings.levelall = settings.levelall == true
-			local pos = {}
-			if type(settings.levelpos) == "table" then
-				for key, on in pairs(settings.levelpos) do
-					if type(key) == "string" and string.match(key, "^%d+,%d+$") and on then
-						pos[key] = true
+			settings.levelpos, settings.levelall = nil, nil
+			settings.levelcount = false
+			settings.leveltarget = goalNumber(settings.leveltarget) or 11
+			settings.bondpertreat = false
+			local stages = {}
+			if type(settings.levelsteps) == "table" then
+				for n = 9, 22 do
+					local v = settings.levelsteps[tostring(n)]
+					if v ~= nil then
+						if type(v) ~= "number" or v % 1 ~= 0 or v < 1 or v > 50 then
+							settings.autolevel = false
+						else
+							stages[tostring(n)] = v
+						end
 					end
 				end
 			end
-			settings.levelpos = next(pos) and pos or false
+			settings.levelsteps = next(stages) and stages or false
 			settings.levelgoals = nil
 			settings.autolevel = settings.autolevel == true and hasSelection()
 			settings.autobuy = settings.autobuy == true
@@ -67010,10 +67007,8 @@ do
 				if not first then return nil end
 				cfg.hive.leveltarget = best or first
 				cfg.hive.levelcount = stages[tostring(best or first)]
-				cfg.hive.levelall = true
 			end
 			local target = goalNumber(cfg.hive.leveltarget) or 11
-			local wanted = selectedPositions()
 			local rate = bpt(force, data)
 			local info = { data = data, rate = rate, count = 0, selected = 0, done = 0, totalNeed = 0, bees = {}, missing = false, target = target, hasSelection = hasSelection() }
 			if type(data.Eggs) == "table" then info.treats = tonumber(data.Eggs.Treat or 0) end
@@ -67027,7 +67022,7 @@ do
 						local y = tonumber(string.match(tostring(row), "^y(%d+)$"))
 						local pos = x and y and (x .. "," .. y)
 						if not pos then return nil end
-						if pos and (wanted == true or wanted[pos]) then
+						if info.hasSelection then
 							local name = type(bee.Type) == "string" and string.gsub(bee.Type, " ?Bee$", "")
 							local current = Viet69Blender.batch.amount(bee.Lvl)
 							if not name or name == "" or not current then return nil end
@@ -67082,18 +67077,10 @@ do
 				table.insert(lines, "Bond From Treats: —")
 			end
 			if level.detail then table.insert(lines, level.detail) end
-			local selection
-			if cfg.hive.levelcount then
-				selection = string.format("Mốc đang chọn · ≥ %d ong", cfg.hive.levelcount)
-			elseif cfg.hive.levelall then
-				selection = string.format(tr("Selected: All (%d bees)"), info and info.selected or 0)
-			elseif type(cfg.hive.levelpos) == "table" and next(cfg.hive.levelpos) then
-				selection = string.format(tr("Selected: position %s"), next(cfg.hive.levelpos))
-			else
-				selection = tr("Selected: none")
+			if hasSelection() and cfg.hive.levelcount then
+				table.insert(lines, string.format("Cả tổ · ≥ %d ong → Lv %d", cfg.hive.levelcount, target))
 			end
-			table.insert(lines, selection .. "  |  " .. string.format(tr("Target: Level %d"), target))
-			if info and info.treats then
+			if info and info.hasSelection and info.treats then
 				table.insert(lines, string.format("Đã đủ cấp %d/%d ong trong tổ · Còn %d", info.done, info.selected, info.selected-info.done))
 				if rate then
 					table.insert(lines, string.format("Treat cần %.0f · Có %.0f", info.totalNeed, info.treats))
@@ -67118,7 +67105,7 @@ do
 
 			local status
 			if not hasSelection() then
-				status = tr("Select Position first")
+				status = "Chọn mốc trong Configure Amulet"
 			elseif not info or not info.treats then
 				status = tr("Hive data is not available yet.")
 			elseif info.missing then
@@ -67330,7 +67317,6 @@ do
 			if info.rate and not info.unconfirmed then level.pending = nil end
 			if not info.hasSelection or info.missing then return nil end
 			if info.selected > 0 and info.done >= info.selected then
-				if not cfg.hive.levelsteps and info.treats and level.switch then level.switch.Set(false) end
 				return nil
 			end
 			return info
@@ -67452,7 +67438,6 @@ do
 					bar.Title.TextXAlignment = Enum.TextXAlignment.Left
 					bar.Title.Position = UDim2.new(0, 0, 0.5, -10)
 					local old = saved and saved[tostring(n)]
-					if not saved and n == cfg.hive.leveltarget then old = cfg.hive.levelcount end
 					checked[n] = old and true or false
 					local count = old or math.min(50, 25 + (n-9)*5)
 					values[n] = count
@@ -67495,7 +67480,6 @@ do
 					if not target then
 						if saved or cfg.hive.levelcount then
 							cfg.hive.levelsteps, cfg.hive.levelcount = false, false
-							cfg.hive.levelall, cfg.hive.levelpos = false, false
 							cfg.hive.autolevel = false
 							if level.switch then level.switch.Set(false) end
 							saveConfig()
@@ -67507,7 +67491,6 @@ do
 					cfg.hive.levelsteps = stages
 					cfg.hive.levelcount = values[target]
 					cfg.hive.leveltarget = target
-					cfg.hive.levelpos, cfg.hive.levelall = false, true
 					snapshot(true)
 					saveConfig()
 					level.nextCheck = 0
@@ -67518,59 +67501,6 @@ do
 			end, 130)
 			local function tr(text) return Viet69I18n.tr(text) end
 			local function notify(text) ui.Notify("Hive Level Up", tr(text)) end
-			local function firstOccupied()
-				local ok, data = pcall(gameApi.Cache, gameApi)
-				if not ok or type(data) ~= "table" or type(data.Honeycomb) ~= "table" then return false end
-				local best, bx, by
-				for col, cells in pairs(data.Honeycomb) do
-					local x = tonumber(string.match(tostring(col), "^x(%d+)$"))
-					if type(cells) == "table" then
-						for row, bee in pairs(cells) do
-							local y = tonumber(string.match(tostring(row), "^y(%d+)$"))
-							if x and y and type(bee) == "table" and next(bee) and bee.Type ~= "Empty" and bee.Type ~= "" then
-								if not best or x < bx or x == bx and y < by then
-									best, bx, by = x .. "," .. y, x, y
-								end
-							end
-						end
-					end
-				end
-				return best or false
-			end
-
-			folder.AddBeeModal("Select Position", nil, nil, {
-				All = true,
-				IsSelected = function(pos)
-					if cfg.hive.levelall then return true end
-					return type(cfg.hive.levelpos) == "table" and cfg.hive.levelpos[pos] == true
-				end,
-				OnSelect = function(pos)
-					cfg.hive.levelsteps = false
-					cfg.hive.levelcount, cfg.hive.levelall = false, false
-					cfg.hive.levelpos = { [pos] = true }
-					cfg.hive.bee = pos
-					saveConfig()
-					level.nextCheck = 0
-					render(snapshot(true))
-				end,
-				OnClear = function()
-					cfg.hive.levelpos, cfg.hive.levelall, cfg.hive.levelcount = false, false, false
-					cfg.hive.autolevel = false
-					if level.switch then level.switch.Set(false) end
-					level.nextCheck = 0
-					saveConfig()
-					render(snapshot(true))
-				end,
-				OnAll = function()
-					cfg.hive.levelsteps = false
-					cfg.hive.levelcount, cfg.hive.levelall = false, true
-					cfg.hive.levelpos = false
-					cfg.hive.bee = firstOccupied()
-					saveConfig()
-					level.nextCheck = 0
-					render(snapshot(true))
-				end,
-			})
 			folder.AddLabel("Bond From Treats (%) · Auto")
 			folder.AddTextBox("Nhập tổng % nếu thiếu, ví dụ 120", function(value)
 				local n = percent(clean(value):gsub("%%$", "") .. "%")
@@ -67589,7 +67519,7 @@ do
 				if not level.status then return end
 				if on and not hasSelection() then
 					level.switch.Set(false)
-					notify("Select Position first")
+					notify("Chọn mốc trong Configure Amulet")
 					return
 				end
 				render(snapshot(true))
