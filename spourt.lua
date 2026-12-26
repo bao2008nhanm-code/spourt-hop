@@ -67307,40 +67307,6 @@ do
 			return true
 		end
 
-		local function choiceGrid(parent, title, first, last, initial, onChange)
-			local label = uiParts.label:Clone()
-			label.Text = title
-			label.Parent = parent
-			local panel = Instance.new("Frame")
-			panel.BackgroundTransparency = 1
-			panel.Size = UDim2.new(1, 0, 0, math.ceil((last-first+1)/5)*40)
-			panel.Parent = parent
-			local grid = Instance.new("UIGridLayout")
-			grid.CellSize = UDim2.new(0.2, -5, 0, 36)
-			grid.CellPadding = UDim2.new(0, 4, 0, 4)
-			grid.SortOrder = Enum.SortOrder.LayoutOrder
-			grid.FillDirectionMaxCells = 5
-			grid.Parent = panel
-			local entries = {}
-			local function choose(value)
-				for n, button in pairs(entries) do
-					local checked = n == value
-					button.Text = (checked and "✓ " or "") .. n
-					button.BackgroundColor3 = checked and Color3.fromRGB(35, 133, 94) or Color3.fromRGB(58, 60, 68)
-				end
-				onChange(value)
-			end
-			for n = first, last do
-				local button = uiParts.button:Clone()
-				button.LayoutOrder = n
-				button.Activated:Connect(function() choose(n) end)
-				entries[n] = button
-				button.Parent = panel
-			end
-			choose(initial)
-		end
-
-
 		function level.bind(folder)
 			local input = tostring(cfg.hive.leveltarget)
 			local box
@@ -67354,17 +67320,69 @@ do
 				body:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 6)
 				local title = uiParts.label:Clone()
 				title.Parent = body
-				local target, count = cfg.hive.leveltarget, cfg.hive.levelcount or 1
-				local function preview()
-					title.Text = string.format("Hive Level Up · ≥ %d ong · Cấp %d", count, target)
+				local target = math.max(9, cfg.hive.leveltarget)
+				local count = cfg.hive.levelcount or 1
+				local switches, values = {}, {}
+				local drag
+				local function selectLevel(n)
+					target, count = n, values[n]
+					title.Text = string.format("Hive Level Up · Lv %d · ≥ %d ong", n, count)
+					for k, sw in pairs(switches) do
+						sw.Text = k == n and "✓" or ""
+					end
 				end
-				choiceGrid(body, "Cấp mục tiêu", 2, 22, target, function(n)
-					target = n
-					preview()
+				local function moveSlider(x)
+					local bar = drag.bar
+					local width = bar.AbsoluteSize.X
+					if width <= 0 then return end
+					local amount = 1 + math.floor(math.clamp((x - bar.AbsolutePosition.X)/width, 0, 1)*49 + 0.5)
+					values[drag.n] = amount
+					bar.Value.Text = tostring(amount)
+					bar.Indicator.Size = UDim2.new((amount-1)/49, 0, 1, 0)
+					selectLevel(drag.n)
+				end
+				for n = 9, 22 do
+					local row = uiParts.switch:Clone()
+					row.LayoutOrder = n
+					row.Size = UDim2.new(1, 0, 0, 66)
+					row.Parent = body
+					local sw = row.Switch
+					switches[n] = sw
+					sw.Title.Text = "Lv " .. n
+					sw.Activated:Connect(function() selectLevel(n) end)
+					local bar = uiParts.slider:Clone()
+					bar.Position = UDim2.new(0, 0, 0, 28)
+					bar.Size = UDim2.new(1, 0, 0, 30)
+					bar.Title.Text = "   Số ong tối thiểu"
+					bar.Title.TextXAlignment = Enum.TextXAlignment.Left
+					bar.Title.Position = UDim2.new(0, 0, 0.5, -10)
+					values[n] = count
+					bar.Value.Text = tostring(count)
+					bar.Indicator.Size = UDim2.new((count-1)/49, 0, 1, 0)
+					bar.Parent = row
+					bar.Button.InputBegan:Connect(function(event)
+						local touch = event.UserInputType == Enum.UserInputType.Touch
+						if drag or (not touch and event.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+						drag = {bar = bar, n = n, event = event, touch = touch}
+						body.ScrollingEnabled = false
+						moveSlider(event.Position.X)
+					end)
+				end
+				selectLevel(target)
+				local changed = UserInputService.InputChanged:Connect(function(event)
+					if drag and (event == drag.event or (not drag.touch and event.UserInputType == Enum.UserInputType.MouseMovement)) then
+						moveSlider(event.Position.X)
+					end
 				end)
-				choiceGrid(body, "Số ong tối thiểu để nâng cả tổ", 1, 50, count, function(n)
-					count = n
-					preview()
+				local ended = UserInputService.InputEnded:Connect(function(event)
+					if drag and (event == drag.event or (not drag.touch and event.UserInputType == Enum.UserInputType.MouseButton1)) then
+						drag = nil
+						body.ScrollingEnabled = true
+					end
+				end)
+				modal.Destroying:Connect(function()
+					changed:Disconnect()
+					ended:Disconnect()
 				end)
 				local close = modal.Close
 				close.Position = UDim2.new(0, 10, 1, -44)
