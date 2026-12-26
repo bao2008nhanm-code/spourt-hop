@@ -67343,6 +67343,51 @@ do
 
 		function level.bind(folder)
 			local input = tostring(cfg.hive.leveltarget)
+			local box
+			folder.AddButton("Chọn cấp & số ong · Configure Amulet", function()
+				local old = ScreenGui:FindFirstChild("Modal")
+				if old then old:Destroy() end
+				local modal = uiParts.modal:Clone()
+				local body = modal.Box
+				body.Size = UDim2.new(1, 0, 1, -50)
+				body.Search:Destroy()
+				body:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 6)
+				local title = uiParts.label:Clone()
+				title.Parent = body
+				local target, count = cfg.hive.leveltarget, cfg.hive.levelcount or 1
+				local function preview()
+					title.Text = string.format("Hive Level Up · ≥ %d ong · Cấp %d", count, target)
+				end
+				choiceGrid(body, "Cấp mục tiêu", 2, 22, target, function(n)
+					target = n
+					preview()
+				end)
+				choiceGrid(body, "Số ong tối thiểu để nâng cả tổ", 1, 50, count, function(n)
+					count = n
+					preview()
+				end)
+				local close = modal.Close
+				close.Position = UDim2.new(0, 10, 1, -44)
+				close.Size = UDim2.new(0, 74, 0, 36)
+				close.Activated:Connect(function() modal:Destroy() end)
+				local apply = uiParts.button:Clone()
+				apply.Position = UDim2.new(0, 92, 1, -44)
+				apply.Size = UDim2.new(1, -102, 0, 36)
+				apply.Text = "Lưu mục tiêu"
+				apply.Parent = modal
+				apply.Activated:Connect(function()
+					cfg.hive.levelcount = count
+					cfg.hive.leveltarget = target
+					cfg.hive.levelpos, cfg.hive.levelall = false, true
+					input = tostring(target)
+					if box then box.Set(input) end
+					saveConfig()
+					level.nextCheck = 0
+					modal:Destroy()
+					render(snapshot(true))
+				end)
+				modal.Parent = ScreenGui
+			end, 250)
 			local function tr(text) return Viet69I18n.tr(text) end
 			local function notify(text) ui.Notify("Hive Level Up", tr(text)) end
 			local function firstOccupied()
@@ -67389,7 +67434,7 @@ do
 				end,
 			})
 			folder.AddLabel("Target level")
-			local box = folder.AddTextBox("Target level", function(value) input = value end, tostring(cfg.hive.leveltarget), true, { Size = 250 })
+			box = folder.AddTextBox("Target level", function(value) input = value end, tostring(cfg.hive.leveltarget), true, { Size = 250 })
 			folder.AddButton("Save target level", function()
 				local n = goalNumber(input)
 				if not n then
@@ -67401,50 +67446,6 @@ do
 				level.nextCheck = 0
 				saveConfig()
 				render(snapshot(true))
-			end, 250)
-			folder.AddButton("Configure Amulet", function()
-				local old = ScreenGui:FindFirstChild("Modal")
-				if old then old:Destroy() end
-				local modal = uiParts.modal:Clone()
-				local body = modal.Box
-				body.Size = UDim2.new(1, 0, 1, -50)
-				body.Search:Destroy()
-				body:FindFirstChildOfClass("UIListLayout").Padding = UDim.new(0, 6)
-				local title = uiParts.label:Clone()
-				title.Parent = body
-				local target, count = cfg.hive.leveltarget, cfg.hive.levelcount or 1
-				local function preview()
-					title.Text = string.format("Hive Level Up · ≥ %d ong · Cấp %d", count, target)
-				end
-				choiceGrid(body, "Cấp mục tiêu", 2, 22, target, function(n)
-					target = n
-					preview()
-				end)
-				choiceGrid(body, "Số ong tối thiểu để nâng cả tổ", 1, 50, count, function(n)
-					count = n
-					preview()
-				end)
-				local close = modal.Close
-				close.Position = UDim2.new(0, 10, 1, -44)
-				close.Size = UDim2.new(0, 74, 0, 36)
-				close.Activated:Connect(function() modal:Destroy() end)
-				local apply = uiParts.button:Clone()
-				apply.Position = UDim2.new(0, 92, 1, -44)
-				apply.Size = UDim2.new(1, -102, 0, 36)
-				apply.Text = "Lưu mục tiêu"
-				apply.Parent = modal
-				apply.Activated:Connect(function()
-					cfg.hive.levelcount = count
-					cfg.hive.leveltarget = target
-					cfg.hive.levelpos, cfg.hive.levelall = false, true
-					input = tostring(target)
-					box.Set(input)
-					saveConfig()
-					level.nextCheck = 0
-					modal:Destroy()
-					render(snapshot(true))
-				end)
-				modal.Parent = ScreenGui
 			end, 250)
 
 			folder.AddLabel("Bond From Treats (%) · Auto")
