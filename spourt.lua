@@ -66987,26 +66987,34 @@ do
 			if not ok or type(data) ~= "table" or type(data.Honeycomb) ~= "table" then return nil end
 			local stages = hasSelection() and cfg.hive.levelsteps
 			if type(stages) == "table" then
-				local size = 0
+				local size, levels = 0, {}
 				for _, cells in pairs(data.Honeycomb) do
 					if type(cells) ~= "table" then return nil end
 					for _, bee in pairs(cells) do
 						if type(bee) ~= "table" then return nil end
-						if next(bee) and bee.Type ~= "Empty" and bee.Type ~= "" then size = size + 1 end
+						if next(bee) and bee.Type ~= "Empty" and bee.Type ~= "" then
+							local lvl = Viet69Blender.batch.amount(bee.Lvl)
+							if not lvl then return nil end
+							size = size + 1
+							levels[size] = lvl
+						end
 					end
 				end
-				local best, first
+				table.sort(levels, function(a, b) return a > b end)
+				local best, first, completed
 				for n = 9, 22 do
 					local threshold = stages[tostring(n)]
 					if threshold then
 						if type(threshold) ~= "number" or threshold % 1 ~= 0 or threshold < 1 or threshold > 50 then return nil end
 						if not first or threshold < stages[tostring(first)] then first = n end
-						if size >= threshold then best = n end
+						if size >= threshold then
+							if levels[threshold] < n then best = n else completed = n end
+						end
 					end
 				end
 				if not first then return nil end
-				cfg.hive.leveltarget = best or first
-				cfg.hive.levelcount = stages[tostring(best or first)]
+				cfg.hive.leveltarget = best or completed or first
+				cfg.hive.levelcount = stages[tostring(cfg.hive.leveltarget)]
 			end
 			local target = goalNumber(cfg.hive.leveltarget) or 11
 			local rate = bpt(force, data)
@@ -67026,7 +67034,6 @@ do
 							local name = type(bee.Type) == "string" and string.gsub(bee.Type, " ?Bee$", "")
 							local current = Viet69Blender.batch.amount(bee.Lvl)
 							if not name or name == "" or not current then return nil end
-							info.selected = info.selected + 1
 							if current >= target then
 								info.done = info.done + 1
 							else
@@ -67039,12 +67046,19 @@ do
 				end
 			end
 			if info.count == 0 or info.count < (state.bees or 0) then return nil end
-			if (info.hasSelection and info.selected == 0) or (cfg.hive.levelcount and info.count < cfg.hive.levelcount) then info.missing = true end
-			for _, bee in ipairs(info.bees) do
-				local pick = info.pick
-				if not pick or bee.remain < pick.remain or (bee.remain == pick.remain and (bee.x < pick.x or bee.x == pick.x and bee.y < pick.y)) then
-					info.pick = bee
-				end
+			if info.hasSelection then
+				info.selected = cfg.hive.levelcount
+				info.done = math.min(info.done, info.selected)
+				info.missing = info.count < info.selected
+				-- Highest cumulative Bond means fewest Treats to reach the same level.
+				table.sort(info.bees, function(a, b)
+					if a.bond ~= b.bond then return a.bond > b.bond end
+					if a.current ~= b.current then return a.current > b.current end
+					return a.x < b.x or (a.x == b.x and a.y < b.y)
+				end)
+				local needed = info.missing and 0 or info.selected - info.done
+				for i = #info.bees, needed + 1, -1 do info.bees[i] = nil end
+				info.pick = info.bees[1]
 			end
 			if rate then
 				for _, bee in ipairs(info.bees) do
@@ -67078,11 +67092,11 @@ do
 			end
 			if level.detail then table.insert(lines, level.detail) end
 			if hasSelection() and cfg.hive.levelcount then
-				table.insert(lines, string.format("Cả tổ · ≥ %d ong → Lv %d", cfg.hive.levelcount, target))
+				table.insert(lines, string.format("Mục tiêu · %d ong đạt Lv %d trở lên", cfg.hive.levelcount, target))
 			end
 			if info and info.hasSelection and info.treats then
-				table.insert(lines, string.format("Đã đủ cấp %d/%d ong trong tổ · Còn %d", info.done, info.selected, info.selected-info.done))
-				if rate then
+				table.insert(lines, string.format("Đã đủ cấp %d/%d · Còn thiếu %d ong", info.done, info.selected, info.selected-info.done))
+				if rate and not info.missing then
 					table.insert(lines, string.format("Treat cần %.0f · Có %.0f", info.totalNeed, info.treats))
 					table.insert(lines, string.format("Cần mua %.0f Treat", info.short))
 					if info.buyCost then
@@ -67114,11 +67128,11 @@ do
 				status = tr("All level goals reached")
 				if cfg.hive.levelsteps then
 					local nextCount, nextLevel
-					for n = info.target + 1, 22 do
+					for n = 9, 22 do
 						local threshold = cfg.hive.levelsteps[tostring(n)]
-						if threshold and (not nextCount or threshold <= nextCount) then nextCount, nextLevel = threshold, n end
+						if threshold and threshold > info.count and (not nextCount or threshold <= nextCount) then nextCount, nextLevel = threshold, n end
 					end
-					status = nextCount and string.format("Đã đạt Lv %d · Mốc sau: %d/%d ong → Lv %d", info.target, info.count, nextCount, nextLevel) or "Đã đủ cấp · Theo dõi ong mới"
+					status = nextCount and string.format("Đã đạt Lv %d · Mốc sau: %d/%d ong → Lv %d", info.target, info.count, nextCount, nextLevel) or "Đã đủ số ong cho tất cả các mốc"
 				end
 			elseif cfg.hive.autolevel and not cfg.autofarm.enabled then
 				status = tr("Enable Autofarm")
@@ -67434,7 +67448,7 @@ do
 					local bar = uiParts.slider:Clone()
 					bar.Position = UDim2.new(0, 0, 0, 25)
 					bar.Size = UDim2.new(1, 0, 0, 20)
-					bar.Title.Text = "   Số ong tối thiểu"
+					bar.Title.Text = "   Số ong cần đạt cấp"
 					bar.Title.TextXAlignment = Enum.TextXAlignment.Left
 					bar.Title.Position = UDim2.new(0, 0, 0.5, -10)
 					local old = saved and saved[tostring(n)]
