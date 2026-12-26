@@ -5340,7 +5340,17 @@ do
 						AllCorner.Name = "UICorner"
 						AllCorner.CornerRadius = UDim.new(0, 4)
 						AllCorner.Parent = AllButton
-
+						if options.OnClear then
+							local clear = AllButton:Clone()
+							clear.Name = "ClearAll"
+							clear.Text = "Bỏ chọn tất cả"
+							clear.Position = UDim2.new(0, 5, 0, 384)
+							clear.Parent = ScrollingFrame4
+							clear.Activated:Connect(function()
+								options.OnClear()
+								Frame12:Destroy()
+							end)
+						end
 						AllButton.MouseButton1Click:Connect(function()
 							options.OnAll()
 							Frame12:Destroy()
@@ -66978,7 +66988,7 @@ do
 		local function readHive(force)
 			local ok, data = pcall(gameApi.Cache, gameApi)
 			if not ok or type(data) ~= "table" or type(data.Honeycomb) ~= "table" then return nil end
-			local stages = cfg.hive.levelsteps
+			local stages = hasSelection() and cfg.hive.levelsteps
 			if type(stages) == "table" then
 				local size = 0
 				for _, cells in pairs(data.Honeycomb) do
@@ -67354,8 +67364,6 @@ do
 		end
 
 		function level.bind(folder)
-			local input = tostring(cfg.hive.leveltarget)
-			local box
 			folder.AddButton("Configure Amulet", function()
 				local old = ScreenGui:FindFirstChild("Modal")
 				if old then old:Destroy() end
@@ -67499,11 +67507,8 @@ do
 					cfg.hive.levelsteps = stages
 					cfg.hive.levelcount = values[target]
 					cfg.hive.leveltarget = target
-					local current = snapshot(true)
-					target = current and current.target or target
 					cfg.hive.levelpos, cfg.hive.levelall = false, true
-					input = tostring(target)
-					if box then box.Set(input) end
+					snapshot(true)
 					saveConfig()
 					level.nextCheck = 0
 					modal:Destroy()
@@ -67548,6 +67553,14 @@ do
 					level.nextCheck = 0
 					render(snapshot(true))
 				end,
+				OnClear = function()
+					cfg.hive.levelpos, cfg.hive.levelall, cfg.hive.levelcount = false, false, false
+					cfg.hive.autolevel = false
+					if level.switch then level.switch.Set(false) end
+					level.nextCheck = 0
+					saveConfig()
+					render(snapshot(true))
+				end,
 				OnAll = function()
 					cfg.hive.levelsteps = false
 					cfg.hive.levelcount, cfg.hive.levelall = false, true
@@ -67558,23 +67571,6 @@ do
 					render(snapshot(true))
 				end,
 			})
-			folder.AddLabel("Target level")
-			box = folder.AddTextBox("Target level", function(value) input = value end, tostring(cfg.hive.leveltarget), true, { Size = 250 })
-			folder.AddButton("Save target level", function()
-				local n = goalNumber(input)
-				if not n then
-					notify(string.format(tr("Enter a level from 2 to %d."), 22))
-					return
-				end
-				if cfg.hive.levelsteps then cfg.hive.levelcount = cfg.hive.levelsteps[tostring(n)] or cfg.hive.levelcount end
-				cfg.hive.levelsteps = false
-				cfg.hive.leveltarget = n
-				box.Set(tostring(n))
-				level.nextCheck = 0
-				saveConfig()
-				render(snapshot(true))
-			end, 250)
-
 			folder.AddLabel("Bond From Treats (%) · Auto")
 			folder.AddTextBox("Nhập tổng % nếu thiếu, ví dụ 120", function(value)
 				local n = percent(clean(value):gsub("%%$", "") .. "%")
@@ -67598,7 +67594,7 @@ do
 				end
 				render(snapshot(true))
 			end, "hive", "autolevel", {
-				Tooltip = "Feeds the selected bees with Treats in your bag until Target level. Requires Autofarm.",
+				Tooltip = "Feeds the selected bees with Treats in your bag to the configured level. Requires Autofarm.",
 			})
 			folder.AddButton("Đã kiểm tra · Cho phép mua lại", function()
 				local order = level.purchase
@@ -67618,7 +67614,7 @@ do
 				render(info)
 			end, 250)
 			folder.AddSwitch("Auto Buy Treats", function() level.nextCheck = 0 if level.status then render(snapshot(true)) end end, "hive", "autobuy", {
-				Tooltip = "Buys the full Treat shortfall at the Treat Shop only when honey covers it, then levels the selected bees to Target level. Requires Auto Level Up and Autofarm.",
+				Tooltip = "Buys the full Treat shortfall at the Treat Shop only when honey covers it, then levels the selected bees to the configured level. Requires Auto Level Up and Autofarm.",
 			})
 			level.folder = folder
 			level.list = folder.AddLabel("")
