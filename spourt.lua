@@ -71098,6 +71098,7 @@ which bees and get all 3 targets if
 			do
 				local hive = cfg.hive
 				local Hive = toys.AddFolder("Hive", true)
+				Hive.AddBeeModal("Select Position", "hive", "bee")
 				local beeTypes = {
 					"Basic",
 					"Bomber",
