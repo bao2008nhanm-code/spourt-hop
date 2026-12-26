@@ -67074,7 +67074,7 @@ do
 			if level.detail then table.insert(lines, level.detail) end
 			local selection
 			if cfg.hive.levelcount then
-				selection = string.format("Cả tổ · tối thiểu %d ong", cfg.hive.levelcount)
+				selection = string.format("Mốc đang chọn · ≥ %d ong", cfg.hive.levelcount)
 			elseif cfg.hive.levelall then
 				selection = string.format(tr("Selected: All (%d bees)"), info and info.selected or 0)
 			elseif type(cfg.hive.levelpos) == "table" and next(cfg.hive.levelpos) then
@@ -67084,7 +67084,7 @@ do
 			end
 			table.insert(lines, selection .. "  |  " .. string.format(tr("Target: Level %d"), target))
 			if info and info.treats then
-				table.insert(lines, string.format("Đủ cấp %d/%d · Còn %d ong", info.done, info.selected, info.selected-info.done))
+				table.insert(lines, string.format("Đã đủ cấp %d/%d ong trong tổ · Còn %d", info.done, info.selected, info.selected-info.done))
 				if rate then
 					table.insert(lines, string.format("Treat cần %.0f · Có %.0f", info.totalNeed, info.treats))
 					table.insert(lines, string.format("Cần mua %.0f Treat", info.short))
@@ -67121,7 +67121,7 @@ do
 						local threshold = cfg.hive.levelsteps[tostring(n)]
 						if threshold and (not nextCount or threshold <= nextCount) then nextCount, nextLevel = threshold, n end
 					end
-					status = nextCount and string.format("Đã đạt Lv %d · Chờ %d/%d ong để lên Lv %d", info.target, info.count, nextCount, nextLevel) or "Đã đủ cấp · Theo dõi ong mới"
+					status = nextCount and string.format("Đã đạt Lv %d · Mốc sau: %d/%d ong → Lv %d", info.target, info.count, nextCount, nextLevel) or "Đã đủ cấp · Theo dõi ong mới"
 				end
 			elseif cfg.hive.autolevel and not cfg.autofarm.enabled then
 				status = tr("Enable Autofarm")
@@ -67481,10 +67481,18 @@ do
 					for n = 9, 22 do
 						if checked[n] then
 							stages[tostring(n)] = values[n]
-							target = target or n
+							if not target or values[n] < values[target] then target = n end
 						end
 					end
 					if not target then
+						if saved or cfg.hive.levelcount then
+							cfg.hive.levelsteps, cfg.hive.levelcount = false, false
+							cfg.hive.levelall, cfg.hive.levelpos = false, false
+							cfg.hive.autolevel = false
+							if level.switch then level.switch.Set(false) end
+							saveConfig()
+							render(snapshot(true))
+						end
 						modal:Destroy()
 						return
 					end
@@ -67558,6 +67566,7 @@ do
 					notify(string.format(tr("Enter a level from 2 to %d."), 22))
 					return
 				end
+				if cfg.hive.levelsteps then cfg.hive.levelcount = cfg.hive.levelsteps[tostring(n)] or cfg.hive.levelcount end
 				cfg.hive.levelsteps = false
 				cfg.hive.leveltarget = n
 				box.Set(tostring(n))
@@ -68529,6 +68538,7 @@ if isfile("atlas-" .. localPlayer.Name .. ".json") then
 			ui.Notify("Config Error", "Failed to load config")
 		else
 			state.config = string.gsub(lastConfigName, ".json", "")
+			cfg.hive.levelsteps, cfg.hive.levelcount = false, false
 			mergeTable(cfg, result)
 
 			if type(result) == "table" and type(result.rbc) == "table" and type(result.rbc.roundbees) == "table" then
@@ -68550,6 +68560,7 @@ if not state.config then
 			warn(result)
 			ui.Notify("Config Error", "Failed to load config")
 		else
+			cfg.hive.levelsteps, cfg.hive.levelcount = false, false
 			mergeTable(cfg, result)
 
 			if type(result) == "table" and type(result.rbc) == "table" and type(result.rbc.roundbees) == "table" then
