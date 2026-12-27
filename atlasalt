@@ -56172,66 +56172,47 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					mowerLane = nil
 				end))
 				local antRoot = getRootPart()
-				local antY = antRoot.Position.Y
-				local motion, destination, token, nextPick
+				local antHumanoid = getHumanoid()
+				local height = 12
+				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
+				local platform, motion, guard
 				local function cancelAntMotion()
-					if motion then motion:Cancel() end
-					motion, destination, token, nextPick = nil, nil, nil, nil
+					if guard then guard:Disconnect() guard = nil end
+					if motion then motion:Cancel() motion = nil end
+					if platform then platform:Destroy() platform = nil end
 				end
-				local function moveAnt(options)
-					if cfg.ant.method == "Walk" then
-						if motion then cancelAntMotion() end
-						return collectTarget(options)
+				local function standAboveAntField()
+					if not platform then
+						platform = Instance.new("Part")
+						platform.Name = "AtlasAntPlatform"
+						platform.Anchored = true
+						platform.CanCollide = false
+						platform.CanTouch = false
+						platform.CanQuery = false
+						platform.Transparency = 1
+						platform.Size = Vector3.new(16, 1, 16)
+						platform.Position = center
+						platform.Parent = workspace
+						antHumanoid:MoveTo(antRoot.Position)
+						guard = RunService.Heartbeat:Connect(function()
+							if not state or state.stop or not antRoot.Parent or antHumanoid.Health <= 0
+								or not antChallenge.Busy.Value or os.clock()-now3 >= 300
+								or not cfg or cfg.ant.method == "Walk" then
+								cancelAntMotion()
+							end
+						end)
 					end
-					local now = os.clock()
-					if nextPick and now < nextPick then return true end
-					if destination then
-						local close = (destination - antRoot.Position).Magnitude < 2
-						if close and token and distanceTo(token.Position) < 4 then
-							tracked.tokenlink[token], tracked.tokens[token] = nil, nil
-						end
-						if not close and motion.PlaybackState == Enum.PlaybackState.Playing
-							and (not token or token.Name == true or token.Parent)
-							and not isPathClear(destination, options.avoid, true) then
-							nextPick = now + 0.08
-							return true
-						end
-						cancelAntMotion()
-					end
-					local kind, object = pickTarget(options)
-					local target
-					if kind == "Token" and object then
-						target = object.Position
-					elseif typeof(object) == "Vector3" then
-						target = object
-					elseif typeof(object) == "Instance" and object:IsA("BasePart") then
-						target = object.Position
-					end
-					local function inArena(point)
-						return point and math.abs(point.X - field.Position.X) <= field.Size.X/2
-							and math.abs(point.Z - field.Position.Z) <= field.Size.Z/2
-					end
-					if not inArena(target) or isPathClear(target, options.avoid, true) then
-						kind = nil
-						target = randomFieldPosition(options, false)
-					end
-					nextPick = now + 0.08
-					if not inArena(target) or not antChallenge.Busy.Value or cfg.ant.method == "Walk"
-						or state.stop or not antRoot.Parent or getHumanoid().Health <= 0 then return true end
-					local goal = Vector3.new(target.X, antY, target.Z)
-					local distance = (goal - antRoot.Position).Magnitude
-					if kind == "Token" and distance < 2 and distanceTo(target) < 4 then
-						tracked.tokenlink[object], tracked.tokens[object] = nil, nil
-						return true
-					end
-					if distance < 1 or isPathClear(goal, options.avoid, true) then return true end
+					local p = antRoot.Position
+					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
+						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-center.Z) <= 5
+					platform.CanCollide = p.Y > center.Y + 1
+					if motion and motion.PlaybackState == Enum.PlaybackState.Playing then return end
+					if onTop then return end
+					local goal = Vector3.new(center.X, center.Y + 5, center.Z)
 					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6, 1, 12)*10
-					local info = TweenInfo.new(distance/speed, Enum.EasingStyle.Linear)
+					local info = TweenInfo.new((goal-p).Magnitude/speed, Enum.EasingStyle.Linear)
 					motion = TweenService:Create(antRoot, info, {CFrame = CFrame.new(goal) * antRoot.CFrame.Rotation})
-					destination = goal
-					token = kind == "Token" and object or nil
 					motion:Play()
-					return true
 				end
 				while not (not antChallenge.Busy.Value or not (os.clock() - now3 < 300)) do
 					if not RunService.Heartbeat:Wait() or not antChallenge.Busy.Value or state.stop or not antRoot.Parent or getHumanoid().Health <= 0 then
@@ -56243,7 +56224,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if not (not antChallenge2 and not antChallenge3) then
 						useItems({ Skip = true, Stingers = antChallenge2, Starsaw = antChallenge3 })
 					end
-
+					if cfg.ant.method == "Tween" then
+						standAboveAntField()
+						continue
+					end
+					if platform then cancelAntMotion() end
 					local avoidMap = {}
 
 					for k in pairs(tracked.mobs) do
@@ -56278,7 +56263,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 					local farmOptions = { loot = true, avoid = avoidMap }
 
-					if not moveAnt(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
+					if not collectTarget(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
 						local target = randomFieldPosition(farmOptions, true)
 
 						if not target then
