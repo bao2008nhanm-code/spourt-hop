@@ -68220,13 +68220,24 @@ do
 		end
 		Viet69Blender.alt.jellyShop = shopPosition
 		Viet69Blender.alt.jellyPrice = price
+		local function mode(on)
+			gameApi:Event("PlayerSettingsEvent","RollToGifted",on)
+			for i=1,10 do
+				task.wait(0.15)
+				if i==3 or i==8 then pcall(gameApi.CacheUpdate,gameApi) end
+				local d=gameApi:Cache()
+				if d and d.Settings and d.Settings.RollToGifted==on then return true end
+			end
+			return false
+		end
 		local function run()
 			if g.pending then
 				pcall(gameApi.CacheUpdate, gameApi)
 				local data = gameApi:Cache()
 				local current = data and data.Eggs and tonumber(data.Eggs.RoyalJelly)
 				if current and current >= g.pending.amount then
-					g.pending = nil
+					g.funded=g.pending.tier
+					g.pending=nil
 				elseif os.clock() - g.pending.at > 20 then
 					g.pending = nil
 					halt("Chưa xác nhận mua Jelly. Kiểm tra kho trước khi bật lại.")
@@ -68266,12 +68277,29 @@ do
 				local cost, pkg = price(fresh.data,amount)
 				if not cost or cost > p.limit or cost < unit*amount then status("Giá lô Jelly chưa xác nhận") return end
 				if localPlayer.CoreStats.Honey.Value < p.limit or not cfg.toys.altgifted or state.stop then return end
-				g.pending = {amount=amount,at=os.clock()}
+				g.pending = {tier=fresh.tier,amount=amount,at=os.clock()}
 				local result = gameApi:Event("ItemPackageEvent","Purchase",pkg)
 				if result == false then g.pending=nil halt("Shop từ chối mua Jelly") return end
 				inventory.time["Royal Jelly"] = nil
 				status("Chờ xác nhận " .. amount .. " Royal Jelly")
 				return true
+			end
+			if g.funded~=fresh.tier then g.funded=nil end
+			if localPlayer.CoreStats.Honey.Value>=fresh.limit then g.funded=fresh.tier end
+			if g.funded and not (fresh.data.Settings and fresh.data.Settings.RollToGifted) then
+				status("Đang bật Require Gifted")
+				g.restoreGifted=true
+				if not mode(true) then
+					g.nextCheck=os.clock()+8
+					status("Chưa xác nhận Require Gifted · Chưa roll")
+					return
+				end
+				local check=plan()
+				if not check or check.stock~=fresh.stock or check.tier~=fresh.tier
+					or check.pick.pos~=fresh.pick.pos or check.pick.kind~=fresh.pick.kind
+					or check.pick.gifted~=fresh.pick.gifted or not check.data.Settings
+					or not check.data.Settings.RollToGifted or distanceTo(pos,true)>9 then return end
+				fresh=check
 			end
 			local b = fresh.pick
 			if not cfg.toys.altgifted or state.stop then return end
@@ -68280,6 +68308,7 @@ do
 				halt("Chưa xác nhận số Jelly đã dùng · Kiểm tra tổ và kho")
 				return true
 			end
+			if left==0 then g.funded=nil end
 			gameApi:CacheSet({"Eggs","RoyalJelly"},left)
 			gameApi:CacheSet("Honeycomb",hive)
 			if discovered then gameApi:CacheSet("DiscoveredBees",discovered) end
@@ -68300,6 +68329,15 @@ do
 			g.busy = true
 			g.nextCheck = os.clock()+0.6
 			local ok, result = pcall(run)
+			if g.restoreGifted then
+				local restored,confirmed=pcall(mode,false)
+				g.restoreGifted=nil
+				if not restored or not confirmed then
+					g.busy=false
+					halt("Kiểm tra lại Require Gifted · Chưa xác nhận khôi phục")
+					return
+				end
+			end
 			g.busy = false
 			if not ok then
 				if result ~= "return" then halt("Lỗi dữ liệu hoặc giao dịch · Đã dừng") logger.warn(tostring(result)) end
@@ -71250,10 +71288,10 @@ which bees and get all 3 targets if
 				local giftedFolder = controls.alt.AddFolder("Auto Gifted", true)
 				local gift = toyUse.altGifted
 				gift.switch = giftedFolder.AddSwitch("Tự tìm Gifted còn thiếu", function(on)
-					gift.nextCheck = 0
+					gift.nextCheck = 0 if not on then gift.funded=nil end
 					if gift.label then gift.label.Text = on and "Chờ Autofarm và dữ liệu tổ" or "Đã tắt" end
 				end, "toys", "altgifted", {
-					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Giữ tùy chọn Auto Jelly trong game. Một lượt có thể dùng hết Jelly trong kho. Không tìm Mythic.",
+					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Đủ Honey sẽ tạm bật Require Gifted khi roll, giữ các tùy chọn khác. Một lượt có thể dùng hết Jelly trong kho. Không tìm Mythic.",
 				})
 				giftedFolder.AddLabel("Bronze 2B · Silver 5B · Gold 10B")
 				giftedFolder.AddLabel("Diamond 50B · Supreme 100B")
