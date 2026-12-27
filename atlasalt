@@ -68150,9 +68150,6 @@ do
 			if not seen or not tonumber(req.Value) or req.Value <= 0 then status("Chưa xác nhận số loại Gifted") return end
 			local prefix = name .. " · " .. seen .. "/" .. req.Value .. " Gifted"
 			if seen >= req.Value then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
-			for _, key in ipairs({"RollToLegendary","RollToMythic","RollToMutation","RollToGifted"}) do
-				if d.Settings and d.Settings[key] then status("Tắt Auto Jelly trong game trước") return end
-			end
 			local counts, regular, list = {}, {}, {}
 			local cells = state.hive and state.hive:FindFirstChild("Cells")
 			if not cells then status("Chờ nhận tổ") return end
@@ -68279,8 +68276,8 @@ do
 			local b = fresh.pick
 			if not cfg.toys.altgifted or state.stop then return end
 			local left, success, hive, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
-			if not success or type(hive) ~= "table" or type(left) ~= "number" or left ~= p.stock-1 then
-				halt("Chưa xác nhận đúng 1 Jelly · Kiểm tra tổ và kho")
+			if not success or type(hive) ~= "table" or type(left) ~= "number" or left < 0 or left % 1 ~= 0 or left >= fresh.stock then
+				halt("Chưa xác nhận số Jelly đã dùng · Kiểm tra tổ và kho")
 				return true
 			end
 			gameApi:CacheSet({"Eggs","RoyalJelly"},left)
@@ -68295,7 +68292,7 @@ do
 			if rolled and type(rolled.Type) == "string" and type(rolled.Traits) == "table" and not next(rolled.Traits) and not rolled.Gifted then
 				g.slot, g.last = b.pos, rolled.Type:gsub(" ?Bee$","")
 			end
-			status(p.prefix .. " · Ô " .. b.pos .. " · Còn " .. left .. " Jelly")
+			status(p.prefix .. " · Ô " .. b.pos .. " · Đã dùng " .. (fresh.stock-left) .. " · Còn " .. left .. " Jelly")
 			return true
 		end
 		function g.step()
@@ -71256,7 +71253,7 @@ which bees and get all 3 targets if
 					gift.nextCheck = 0
 					if gift.label then gift.label.Text = on and "Chờ Autofarm và dữ liệu tổ" or "Đã tắt" end
 				end, "toys", "altgifted", {
-					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Có thể tiêu toàn bộ ngân sách mỗi đợt. Không tìm Mythic.",
+					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Giữ tùy chọn Auto Jelly trong game. Một lượt có thể dùng hết Jelly trong kho. Không tìm Mythic.",
 				})
 				giftedFolder.AddLabel("Bronze 2B · Silver 5B · Gold 10B")
 				giftedFolder.AddLabel("Diamond 50B · Supreme 100B")
