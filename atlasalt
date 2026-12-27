@@ -772,6 +772,8 @@ local cfg = {
 		stopBlackDiamond = false,
 		althq = false,
 		altgifted = false,
+		giftStar = true,
+		blueExtra = 1,
 		altglue = false,
 		altvic = false,
 		altstingertarget = 200,
@@ -44664,8 +44666,8 @@ do
 		-- and a mod config for the equipped tier, new gifted discoveries trigger a few rerolls (matches only).
 		-- Supreme: you pick the passive(s) you want. It keeps rolling while you have the honey, keeps only an
 		-- amulet with one of those passives, and when honey runs out it returns so normal farming continues.
-		progStarAmulet = function(playerData)
-			if not cfg.toys.progamulet or not playerData then
+		progStarAmulet = function(playerData, autoBlue)
+			if (not autoBlue and not cfg.toys.progamulet) or not playerData then
 				return
 			end
 
@@ -44752,7 +44754,9 @@ do
 
 			local mode
 
-			if tierName == "Supreme" then
+			if autoBlue then
+				mode="upgrade"
+			elseif tierName == "Supreme" then
 				if #wantedPassives == 0 then
 					setStatus((equipped or "none") .. " | select a Supreme passive")
 					return
@@ -44844,10 +44848,11 @@ do
 					RunService.Heartbeat:Wait()
 				end
 
+				if autoBlue and (not cfg.toys.altgifted or not cfg.toys.giftStar or state.stop or rewardsPopUp.Visible or localPlayer.CoreStats.Honey.Value<cost) then return end
 				secureCall(gameApi.Toys, localPlayer, generator)
 
 				if tierName == "Supreme" and localPlayer.CoreStats.Honey.Value > 5e11 then
-					input:questionBox(cfg.misc.rolldouble, 2)
+					input:questionBox(not autoBlue and cfg.misc.rolldouble, 2)
 				end
 
 				now = os.clock()
@@ -44859,7 +44864,54 @@ do
 				task.wait(0.5)
 				return rewardsPopUp.Visible and string.find(rewardsPopUp.AmuletFrame.Title.Text, "Star Amulet", 1, true) ~= nil
 			end
-
+			if autoBlue then
+				local function blue()
+					local info=rewardsPopUp.AmuletFrame.InfoNew
+					if not info or type(info.Text)~="string" or info.Text=="" then return nil end
+					local text=info.Text:gsub("<.->",""):lower():gsub(",",".")
+					local n=text:match("(%d+%.?%d*)%%[%s]*blue%s+pollen") or text:match("blue%s+pollen%s*:?%s*%+?(%d+%.?%d*)%%")
+					if n then return tonumber(n) end
+					if text:find("blue%s+pollen") or not text:find("%d") then return nil end
+					return 0
+				end
+				local function report(s)
+					setStatus(s)
+					local label=toyUse.altGifted.amuletLabel
+					if label then label.Text=s end
+				end
+				if state.bluePending then
+					if equipped~=state.bluePending then report("Chờ xác nhận "..state.bluePending) return end
+					state.bluePending=nil
+				end
+				if bestRank<=equippedRank or rewardsPopUp.Visible or cost<=0 then return end
+				state.bluePending=amuletTitle
+				if not generateOnce() then report("Kiểm tra giao dịch "..tierName) return true end
+				local best=blue()
+				closePopup(true)
+				gameApi:CacheUpdate()
+				local data=gameApi:Cache()
+				if not (data and data.Amulets and data.Amulets.Star and data.Amulets.Star.Type==amuletTitle) then
+					report("Chờ xác nhận "..tierName)
+					return true
+				end
+				state.bluePending=nil
+				local cap=math.clamp(math.floor(tonumber(cfg.toys.blueExtra) or 0),0,5)
+				if tierName=="Supreme" then cap=0 end
+				for i=1,cap do
+					if not best or best>0 or rewardsPopUp.Visible or not cfg.toys.altgifted or not cfg.toys.giftStar or state.stop then break end
+					if not generateOnce() then break end
+					local score=blue()
+					local better=score and score>best
+					closePopup(better==true)
+					if better then best=score end
+					if not score then break end
+				end
+				cfg.toys.progamuletcount=giftedCount
+				saveConfig()
+				gameApi:CacheUpdate()
+				report(tierName.." · Blue Pollen "..(best and best.."%" or "?"))
+				return true
+			end
 			if mode == "upgrade" then
 				logger.log("Auto Progression: Upgrading Star Amulet to", amuletTitle, "(" .. giftedCount .. " gifted types)")
 
@@ -67220,7 +67272,7 @@ do
 				controls["Next Item"].Text = "Next item: route complete"
 			end
 
-			if cfg.toys.progamulet and progStarAmulet then
+			if not (cfg.toys.altgifted and cfg.toys.giftStar) and cfg.toys.progamulet and progStarAmulet then
 				local amuletOk, amuletErr = pcall(progStarAmulet, gameApi:Cache())
 
 				if not amuletOk and amuletErr ~= "return" then
@@ -68149,7 +68201,7 @@ do
 			seen = ok and tonumber(seen)
 			if not seen or not tonumber(req.Value) or req.Value <= 0 then status("Chưa xác nhận số loại Gifted") return end
 			local prefix = name .. " · " .. seen .. "/" .. req.Value .. " Gifted"
-			if seen >= req.Value then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
+			if seen >= req.Value and (tonumber(d.Eggs.RoyalJelly) or 0)<=0 then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
 			local counts, regular, list = {}, {}, {}
 			local cells = state.hive and state.hive:FindFirstChild("Cells")
 			if not cells then status("Chờ nhận tổ") return end
@@ -68179,14 +68231,14 @@ do
 			end
 			local missing = 0
 			for kind in pairs(allowed) do if not counts[kind] then missing = missing + 1 end end
-			if missing == 0 then halt("Đủ Gifted Rare, Epic và Legendary · Dừng trước Mythic") return end
+			if missing == 0 then if cfg.toys.giftStar then status("Đủ Gifted thường · Chờ nâng Amulet") return end halt("Đủ Gifted Rare, Epic và Legendary · Dừng trước Mythic") return end
 			local pick, activeSlot, spare
 			for _, b in ipairs(list) do
 				if b.gifted then
 					if counts[b.kind] > 1 and (not pick or b.pos < pick.pos) then pick = b end
 				elseif b.pos == g.slot and g.last == b.kind then
 					activeSlot = b
-				elseif regular[b.kind] > 1 and (not spare or b.pos < spare.pos) then
+				elseif (regular[b.kind] > 1 or counts[b.kind]) and (not spare or b.pos < spare.pos) then
 					spare = b
 				end
 			end
@@ -68230,7 +68282,7 @@ do
 			end
 			return false
 		end
-		local function run()
+		local function run(expected)
 			if g.pending then
 				pcall(gameApi.CacheUpdate, gameApi)
 				local data = gameApi:Cache()
@@ -68248,8 +68300,12 @@ do
 					return
 				end
 			end
+			if not expected and cfg.toys.giftStar and not threads:Get("Auto Star Amulet") and os.clock()>=(g.starCheck or 0) then
+				g.starCheck=os.clock()+10
+				if progStarAmulet(gameApi:Cache(),true) then return true end
+			end
 			local p = plan()
-			if not p then return end
+			if not p or (expected and p.stock~=expected) then return end
 			local buying = p.stock == 0
 			local pos, label
 			if buying then
@@ -68284,7 +68340,7 @@ do
 				status("Chờ xác nhận " .. amount .. " Royal Jelly")
 				return true
 			end
-			if g.funded~=fresh.tier then g.funded=nil end
+			if g.funded then g.funded=fresh.tier end
 			if localPlayer.CoreStats.Honey.Value>=fresh.limit then g.funded=fresh.tier end
 			if g.funded and not (fresh.data.Settings and fresh.data.Settings.RollToGifted) then
 				status("Đang bật Require Gifted")
@@ -68322,13 +68378,29 @@ do
 				g.slot, g.last = b.pos, rolled.Type:gsub(" ?Bee$","")
 			end
 			status(p.prefix .. " · Ô " .. b.pos .. " · Đã dùng " .. (fresh.stock-left) .. " · Còn " .. left .. " Jelly")
-			return true
+			return true,left
 		end
 		function g.step()
 			if not cfg.toys.altgifted or g.busy or os.clock() < g.nextCheck then return end
 			g.busy = true
 			g.nextCheck = os.clock()+0.6
-			local ok, result = pcall(run)
+			local ok, result = pcall(function()
+				local acted,left=run()
+				while acted and left and left>0 and cfg.toys.altgifted and cfg.autofarm.enabled and not state.stop do
+					task.wait(0.6)
+					if not cfg.toys.altgifted or not cfg.autofarm.enabled or state.stop or state.fasttween then break end
+					local d=gameApi:Cache()
+					if not d or not d.Eggs or tonumber(d.Eggs.RoyalJelly)~=left then
+						status("Chờ đồng bộ kho Jelly")
+						break
+					end
+					local more,remaining=run(left)
+					if not more or not remaining or remaining>=left then break end
+					left=remaining
+				end
+				if left==0 then g.starCheck=0 g.nextCheck=os.clock()+1 end
+				return acted
+			end)
 			if g.restoreGifted then
 				local restored,confirmed=pcall(mode,false)
 				g.restoreGifted=nil
@@ -71293,6 +71365,9 @@ which bees and get all 3 targets if
 				end, "toys", "altgifted", {
 					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Đủ Honey sẽ tạm bật Require Gifted khi roll, giữ các tùy chọn khác. Một lượt có thể dùng hết Jelly trong kho. Không tìm Mythic.",
 				})
+				giftedFolder.AddSwitch("Tự nâng Star Amulet",nil,"toys","giftStar")
+				giftedFolder.AddSlider("Quay thêm tìm Blue Pollen",nil,0,5,"toys","blueExtra")
+				gift.amuletLabel=giftedFolder.AddLabel("Ưu tiên Blue Pollen · Không quay lại SSA")
 				giftedFolder.AddLabel("Bronze 2B · Silver 5B · Gold 10B")
 				giftedFolder.AddLabel("Diamond 50B · Supreme 100B")
 				gift.label = giftedFolder.AddLabel("Chờ bật tìm Gifted")
