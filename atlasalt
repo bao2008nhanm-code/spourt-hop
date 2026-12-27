@@ -56346,7 +56346,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local height = 16
 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
+				local floorGoal,clearSince
+				local floorDeadline,nextPoint,nextDig,side=0,0,0,1
 				local function cancelAntMotion()
+					floorGoal,clearSince=nil,nil
 					if guard then guard:Disconnect() guard = nil end
 					if motion then motion:Cancel() motion = nil end
 					if platform then platform:Destroy() platform = nil end
@@ -56495,6 +56498,46 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					motion:Play()
 					return true
 				end
+				local function farmSafeFloor(p,onTop)
+					local now=os.clock()
+					local home=Vector3.new(center.X,center.Y-height,lanes[lane])
+					local target=floorGoal or home
+					if warnings[1]>now or warnings[2]>now or warnings[3]>now
+						or not safePath(p,target) or not safePath(target,home)
+						or (floorGoal and now>=floorDeadline) then
+						if floorGoal and motion then motion:Cancel() motion=nil end
+						floorGoal,clearSince=nil,nil
+						return false
+					end
+					if not floorGoal then
+						if not onTop or (motion and motion.PlaybackState==Enum.PlaybackState.Playing) then clearSince=nil return false end
+						clearSince=clearSince or now
+						if now-clearSince<0.65 then return false end
+						floorDeadline=now+4
+						floorGoal=home
+						platform.CanCollide=false
+					elseif motion and motion.PlaybackState==Enum.PlaybackState.Playing then
+						return true
+					elseif now<nextPoint then
+						return true
+					else
+						side=-side
+						local offset=math.min(12,field.Size.X/4)
+						local candidate=Vector3.new(home.X+side*offset,home.Y,home.Z)
+						if safePath(p,candidate) and safePath(candidate,home) then floorGoal=candidate
+						else floorGoal=home end
+					end
+					nextPoint=now+0.85
+					local distance=(floorGoal-p).Magnitude
+					if distance>1 then
+						local speed=math.abs(p.Y-home.Y)>5 and 95 or 26
+						motion=TweenService:Create(antRoot,TweenInfo.new(distance/speed,Enum.EasingStyle.Linear),
+							{CFrame=CFrame.new(floorGoal)*antRoot.CFrame.Rotation})
+						motion:Play()
+					end
+					return true
+				end
+
 				local function standAboveAntField()
 					if not platform then
 						platform = Instance.new("Part")
@@ -56522,7 +56565,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					evadeMower(p)
 					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
 						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-lanes[lane]) <= 2
-					if lootAntTokens(p,onTop) then return end
+					if lootAntTokens(p,onTop or floorGoal~=nil) then
+						floorGoal,clearSince=nil,nil
+						return
+					end
+					if farmSafeFloor(p,onTop) then return end
 					platform.CanCollide = p.Y > center.Y + 1
 					if motion and motion.PlaybackState == Enum.PlaybackState.Playing then return end
 					if onTop then return end
@@ -56544,6 +56591,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					if cfg.ant.method == "Tween" then
 						if not platform then standAboveAntField() end
+						if floorGoal and math.abs(antRoot.Position.Y-(center.Y-height))<4 and os.clock()>=nextDig
+							and not cfg.autofarm.autodig and not state.stopdig then
+							nextDig=os.clock()+0.2
+							pcall(secureCall,gameApi.LocalCollect)
+						end
 						continue
 					end
 					if platform then cancelAntMotion() end
