@@ -56030,77 +56030,48 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		doAntChallenge = function()
-			local antChallenge = workspace.Toys["Ant Challenge"]
-			if antChallenge.Busy.Value then
+		local function antStatus(message)
+			if toyUse.antLabel then toyUse.antLabel.Text = message end
+		end
+		doAntChallenge = function(auto)
+			if os.clock() < (toyUse.antRetry or 0) then return end
+			toyUse.antRetry = os.clock()+2
+			local antChallenge = workspace.Toys:FindFirstChild("Ant Challenge")
+			if not antChallenge or not antChallenge:FindFirstChild("Platform") or not antChallenge:FindFirstChild("Busy") then
+				antStatus("Chờ dữ liệu máy Ant Challenge")
 				return
 			end
-
-			if not inventory:Has({ ["Ant Pass"] = 1 }) then
-				if not (not cfg.ant.antpass or not (state.bees >= 20)) then
-					while true do
-						local heartbeat
-
-						if not toyUse.time["Ant Pass Dispenser"] then
-							if not (not inventory:Has({ Ticket = 10, ["Ant Pass"] = "lessthan10" }, true) or not toyUse:Do("Ant Pass Dispenser")) then
-								heartbeat = RunService.Heartbeat
-
-								if heartbeat:Wait() then
-									inventory.time["Ant Pass"] = nil
-									inventory.time.Ticket = nil
-									continue
-								end
-							end
-
-							break
-						end
-
-						local antPassDispenser = toyUse.time["Ant Pass Dispenser"]
-
-						if os.clock() - antPassDispenser > 300 then
-							if not (not inventory:Has({ Ticket = 10, ["Ant Pass"] = "lessthan10" }, true) or not toyUse:Do("Ant Pass Dispenser")) then
-								heartbeat = RunService.Heartbeat
-
-								if heartbeat:Wait() then
-									inventory.time["Ant Pass"] = nil
-									inventory.time.Ticket = nil
-									continue
-								end
-							end
-						elseif not getTimer("Ant Pass Dispenser") then
-							if not (not inventory:Has({ Ticket = 10, ["Ant Pass"] = "lessthan10" }, true) or not toyUse:Do("Ant Pass Dispenser")) then
-								heartbeat = RunService.Heartbeat
-
-								if heartbeat:Wait() then
-									inventory.time["Ant Pass"] = nil
-									inventory.time.Ticket = nil
-									continue
-								end
-							end
-
-							break
-						else
-							local now = os.time()
-
-							if getTimer("Ant Pass Dispenser") < now then
-								if not (not inventory:Has({ Ticket = 10, ["Ant Pass"] = "lessthan10" }, true) or not toyUse:Do("Ant Pass Dispenser")) then
-									heartbeat = RunService.Heartbeat
-
-									if heartbeat:Wait() then
-										inventory.time["Ant Pass"] = nil
-										inventory.time.Ticket = nil
-										continue
-									end
-								end
-
-								break
-							end
-						end
-
-						break
-					end
+			local gates = workspace:FindFirstChild("Gates")
+			local gate = gates and gates:FindFirstChild("20 Bee Gate")
+			local door = gate and gate:FindFirstChild("Door")
+			if auto and (state.bees or 0) < 20 and (not door or door.CanCollide) then
+				antStatus("Chờ mở cổng 20 ong")
+				return
+			end
+			if antChallenge.Busy.Value then
+				antStatus("Đấu trường đang bận")
+				return
+			end
+			inventory.time["Ant Pass"] = nil
+			local eggs = gameApi:Cache("Eggs")
+			if type(eggs) ~= "table" then antStatus("Chờ dữ liệu Ant Pass") return end
+			local passes = tonumber(eggs.AntPass or eggs["Ant Pass"])
+			if not passes then passes = inventory:Has({["Ant Pass"]=1}) and 1 or 0 end
+			if passes < 1 then
+				if not cfg.ant.antpass then antStatus("Hết Ant Pass · Auto Buy đang tắt") return end
+				if (state.bees or 0) < 20 then antStatus("Chờ cổng 20 ong để mua vé") return end
+				if not inventory:Has({Ticket=10}) then antStatus("Cần 10 Ticket để mua Ant Pass") return end
+				antStatus("Chờ máy bán Ant Pass")
+				toyUse.antRetry = os.clock()+15
+				if toyUse:Do("Ant Pass Dispenser") then
+					inventory.time["Ant Pass"], inventory.time.Ticket = nil, nil
+					toyUse.antRetry = os.clock()+2
+					antStatus("Đang kiểm tra vé vừa mua")
+					return true
 				end
+				return
 			else
+				antStatus("Đang đến máy Ant Challenge")
 				reportStatus(3, "Ant Field")
 				logger.log("Doing Ant Challenge")
 
@@ -56110,38 +56081,30 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
-				goTo(antChallenge.Platform.Position, "Ant Challenge")
-				task.wait(cfg.vars.tweenspeed > 20 and 6 or cfg.vars.tweenspeed > 10 and 4 or 2)
-				if antChallenge.Busy.Value then
+				local ok = pcall(goTo, antChallenge.Platform.Position, "Ant Challenge")
+				if not ok or distanceTo(antChallenge.Platform.Position,true) > 12 then
+					antStatus("Chưa đến máy · Thử lại sau 5 giây")
+					toyUse.antRetry = os.clock()+5
 					return
 				end
+				task.wait(0.5)
+				if state.stop or (auto and not cfg.ant.enabled) then return end
+				if antChallenge.Busy.Value then antStatus("Đấu trường đang bận") return end
+				antStatus("Đang kích hoạt Ant Challenge")
+				toyUse.antRetry = os.clock()+20
 				secureCall(gameApi.Toys, localPlayer, antChallenge)
 				local now = os.clock()
-
-				while not buffs.AntChallenge and os.clock() - now < 4 do
+				local field
+				repeat
 					RunService.Heartbeat:Wait()
-				end
-
-				if not buffs.AntChallenge then
-					logger.warn("Failed to activate Ant Challenge")
-					inventory.time["Ant Pass"] = os.clock()
-					return
-				end
-
-				local now2 = os.clock()
-				local field = getFieldAt(getRootPart().Position)
-
-				while (not field or field.Name ~= "Ant Field") and os.clock() - now2 < 2 do
 					field = getFieldAt(getRootPart().Position)
-					RunService.Heartbeat:Wait()
-				end
-
-				if not field or field.Name ~= "Ant Field" then
-					logger.warn("Failed to activate Ant Challenge")
-					inventory.time["Ant Pass"] = os.clock()
+					if field and field.Name == "Ant Field" and antChallenge.Busy.Value then break end
+				until os.clock()-now >= 8 or state.stop
+				if state.stop or not field or field.Name ~= "Ant Field" or not antChallenge.Busy.Value then
+					antStatus("Chưa xác nhận vào sân · Kiểm tra Ant Pass")
 					return
 				end
-
+				antStatus("Đang đánh kiến · " .. cfg.ant.method)
 				setField("Ant Field")
 				inventory.time["Ant Pass"] = os.clock()
 
@@ -56173,13 +56136,121 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end))
 				local antRoot = getRootPart()
 				local antHumanoid = getHumanoid()
-				local height = 12
+				local height = 16
 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
 				local function cancelAntMotion()
 					if guard then guard:Disconnect() guard = nil end
 					if motion then motion:Cancel() motion = nil end
 					if platform then platform:Destroy() platform = nil end
+				end
+				local lane = 2
+				local pitch = math.min(19, math.max(1, field.Size.Z/2 - 4))
+				local lanes = {center.Z-pitch, center.Z, center.Z+pitch}
+				local warnings = {0,0,0}
+				local function evadeMower(p)
+					local now = os.clock()
+					local walls = antChallenge.Walls
+					for i = 1, 3 do
+						local a = walls.WallLeft:FindFirstChild("Door"..i)
+						local b = walls.WallRight:FindFirstChild("Door"..i)
+						if (a and a.BrickColor.Name == "Really red") or (b and b.BrickColor.Name == "Really red") then
+							warnings[i] = now + 2
+						end
+					end
+					local risk = {0,0,0}
+					for i = 1, 3 do
+						if warnings[i] > now then risk[i] = 100 end
+					end
+					for _, obstacle in ipairs(antChallenge.Obstacles:GetChildren()) do
+						local at
+						if obstacle:IsA("BasePart") then at = obstacle.Position
+						elseif obstacle:IsA("Model") then at = obstacle:GetPivot().Position end
+						if at then
+							for i,z in ipairs(lanes) do
+								if math.abs(z-at.Z) <= pitch*0.65 then
+									risk[i] = math.max(risk[i], 200 + math.max(0,100-math.abs(p.X-at.X)))
+									warnings[i] = math.max(warnings[i],now+0.35)
+								end
+							end
+						end
+					end
+					if risk[lane] == 0 then return end
+					local best, score = lane, math.huge
+					for i,z in ipairs(lanes) do
+						local cost = risk[i] + math.abs(p.Z-z)/pitch
+						if (z-lanes[2])*(p.Z-lanes[2]) < 0 then cost = cost + risk[2] end
+						if cost < score then best, score = i, cost end
+					end
+					if best ~= lane then
+						if motion then motion:Cancel() motion = nil end
+						lane = best
+					end
+				end
+				local loot, arrived, scanAt = nil, nil, 0
+				local visited = setmetatable({}, {__mode="k"})
+				local function nearPath(a,b,c,r)
+					local dx,dz = b.X-a.X,b.Z-a.Z
+					local t = math.clamp(((c.X-a.X)*dx+(c.Z-a.Z)*dz)/math.max(0.001,dx*dx+dz*dz),0,1)
+					return (a.X+t*dx-c.X)^2 + (a.Z+t*dz-c.Z)^2 <= r*r
+				end
+				local function safePath(a,b)
+					for mob in pairs(tracked.mobs) do
+						if mob.Name:find("Ant",1,true) then
+							local root = mob:FindFirstChild("HumanoidRootPart")
+							if not root or nearPath(a,b,root.Position,mob.Name:find("Giant",1,true) and 30 or 20) then return false end
+						end
+					end
+					for fire in pairs(tracked.antfire) do
+						if nearPath(a,b,fire.Position,10) then return false end
+					end
+					return true
+				end
+				local function lootAntTokens(p,onTop)
+					local now = os.clock()
+					local clear = warnings[1] <= now and warnings[2] <= now and warnings[3] <= now
+					if loot then
+						local pos = loot.Position
+						if clear and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
+							and safePath(p,pos) and safePath(pos,center) then
+							if (pos-p).Magnitude < 4 then
+								arrived = arrived or now
+								if now-arrived < 0.14 then return true end
+								visited[loot] = true
+							elseif motion and motion.PlaybackState == Enum.PlaybackState.Playing then
+								return true
+							end
+						end
+						if motion then motion:Cancel() motion = nil end
+						loot, arrived, scanAt = nil, nil, now+0.2
+						return false
+					end
+					if not onTop or not clear or now < scanAt or (motion and motion.PlaybackState == Enum.PlaybackState.Playing) then return false end
+					scanAt = now+0.15
+					if not safePath(p,p) then return false end
+					local nearest
+					for _, group in ipairs({tracked.tokenlink,tracked.tokens}) do
+						for token in pairs(group) do
+							if not visited[token] and (token.Name == true or token.Parent) then
+								local pos = token.Position
+								local distance = (pos-p).Magnitude
+								if (not nearest or distance < nearest) and math.abs(pos.Y-(center.Y-height)) <= 7
+									and math.abs(pos.X-center.X) <= field.Size.X/2 and math.abs(pos.Z-center.Z) <= field.Size.Z/2
+									and safePath(p,pos) and safePath(pos,center) then
+									loot,nearest = token,distance
+								end
+							end
+						end
+						if loot then break end
+					end
+					if not loot then return false end
+					platform.CanCollide = false
+					local target = Vector3.new(loot.Position.X,loot.Position.Y+1,loot.Position.Z)
+					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
+					motion = TweenService:Create(antRoot,TweenInfo.new(nearest/speed,Enum.EasingStyle.Linear),
+						{CFrame=CFrame.new(target)*antRoot.CFrame.Rotation})
+					motion:Play()
+					return true
 				end
 				local function standAboveAntField()
 					if not platform then
@@ -56190,7 +56261,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						platform.CanTouch = false
 						platform.CanQuery = false
 						platform.Transparency = 1
-						platform.Size = Vector3.new(16, 1, 16)
+						platform.Size = Vector3.new(16, 1, 2*pitch + 10)
 						platform.Position = center
 						platform.Parent = workspace
 						antHumanoid:MoveTo(antRoot.Position)
@@ -56199,17 +56270,21 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 								or not antChallenge.Busy.Value or os.clock()-now3 >= 300
 								or not cfg or cfg.ant.method == "Walk" then
 								cancelAntMotion()
+							elseif platform then
+								standAboveAntField()
 							end
 						end)
 					end
 					local p = antRoot.Position
+					evadeMower(p)
 					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
-						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-center.Z) <= 5
+						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-lanes[lane]) <= 2
+					if lootAntTokens(p,onTop) then return end
 					platform.CanCollide = p.Y > center.Y + 1
 					if motion and motion.PlaybackState == Enum.PlaybackState.Playing then return end
 					if onTop then return end
-					local goal = Vector3.new(center.X, center.Y + 5, center.Z)
-					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6, 1, 12)*10
+					local goal = Vector3.new(center.X, center.Y + 5, lanes[lane])
+					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6, 9, 12)*10
 					local info = TweenInfo.new((goal-p).Magnitude/speed, Enum.EasingStyle.Linear)
 					motion = TweenService:Create(antRoot, info, {CFrame = CFrame.new(goal) * antRoot.CFrame.Rotation})
 					motion:Play()
@@ -56225,7 +56300,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						useItems({ Skip = true, Stingers = antChallenge2, Starsaw = antChallenge3 })
 					end
 					if cfg.ant.method == "Tween" then
-						standAboveAntField()
+						if not platform then standAboveAntField() end
 						continue
 					end
 					if platform then cancelAntMotion() end
@@ -56284,7 +56359,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				cancelAntMotion()
 				threads:Cancel("Lawnmower")
 				connections:Cancel("LawnmowerRemove")
-				inventory.time["Ant Pass"] = os.clock()
+				inventory.time["Ant Pass"] = nil
+				toyUse.antRetry = os.clock()+5
+				antStatus("Đã kết thúc lượt Ant Challenge")
+				return true
 			end
 		end
 
@@ -61755,10 +61833,6 @@ do
 						farmStep(options)
 					end
 				end
-			end
-
-			if not (not cfg.ant.enabled or not (bees >= 20)) then
-				doAntChallenge()
 			end
 
 			if not (not combat.killmondochick or not (bees >= 25)) then
@@ -68611,6 +68685,7 @@ do
 					end
 
 					closePopups()
+					if cfg.ant.enabled and doAntChallenge(true) then return end
 					if cfg.toys.altgifted and toyUse.altGifted.step() then return end
 					if cfg.toys.althq and toyUse.altHQ.step() then return end
 					if cfg.hive.autolevel and toyUse.hiveLevel.step() then return end
@@ -69990,7 +70065,13 @@ which bees and get all 3 targets if
 				mondoFolder.AddSwitch("Prepare To Kill Mondo Chick", nil, "combat", "mondoprep")
 				mondoFolder.AddSlider("Time Before Spawning (seconds)", nil, 1, 60, "combat", "mondopreptime", { Left = true })
 				antFolder.AddLabel("Fire cannot be dodged if hide flowers is enabled")
-				antFolder.AddSwitch("Auto Ant Challenge", nil, "ant", "enabled")
+				antFolder.AddSwitch("Auto Ant Challenge", function(on)
+					toyUse.antRetry = 0
+					if toyUse.antLabel then
+						toyUse.antLabel.Text = not on and "Đã tắt" or (cfg.autofarm.enabled and "Chờ lượt kiểm tra" or "Cần bật Autofarm")
+					end
+				end, "ant", "enabled")
+				toyUse.antLabel = antFolder.AddLabel(cfg.ant.enabled and (cfg.autofarm.enabled and "Chờ lượt kiểm tra" or "Cần bật Autofarm") or "Đã tắt")
 				local antMethod = antFolder.AddDropdown("Kill Method", { "Walk", "Tween" }, nil, function(value)
 					if value ~= "Walk" and value ~= "Tween" then return end
 					if cfg.ant.method ~= value then
