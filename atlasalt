@@ -332,7 +332,7 @@ local cfg = {
 		star3 = false,
 		star4 = false,
 	},
-	ant = { enabled = false, antpass = false, method = "Tween" },
+	ant = { enabled = false, antpass = false, method = "Tween", platformloot = true },
 	beesmas = {
 		beesmasfeast = false,
 		candles = false,
@@ -56206,13 +56206,18 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					return true
 				end
+				local function onDeck(pos)
+					return math.abs(pos.Y-(center.Y+3.5)) <= 3 and math.abs(pos.X-center.X) <= 30
+						and math.abs(pos.Z-center.Z) <= pitch+1 and (pos-center).Magnitude <= 30
+				end
 				local function lootAntTokens(p,onTop)
+					local high = cfg.ant.platformloot == true
 					local now = os.clock()
 					local clear = warnings[1] <= now and warnings[2] <= now and warnings[3] <= now
 					if loot then
 						local pos = loot.Position
-						if clear and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
-							and safePath(p,pos) and safePath(pos,center) then
+						if clear and (not high or (onDeck(pos) and p.Y > center.Y+1)) and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
+							and (high or (safePath(p,pos) and safePath(pos,center))) then
 							if (pos-p).Magnitude < 4 then
 								arrived = arrived or now
 								if now-arrived < 0.14 then return true end
@@ -56227,16 +56232,16 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					if not onTop or not clear or now < scanAt or (motion and motion.PlaybackState == Enum.PlaybackState.Playing) then return false end
 					scanAt = now+0.15
-					if not safePath(p,p) then return false end
+					if not high and not safePath(p,p) then return false end
 					local nearest
 					for _, group in ipairs({tracked.tokenlink,tracked.tokens}) do
 						for token in pairs(group) do
 							if not visited[token] and (token.Name == true or token.Parent) then
 								local pos = token.Position
 								local distance = (pos-p).Magnitude
-								if (not nearest or distance < nearest) and math.abs(pos.Y-(center.Y-height)) <= 7
+								if (not nearest or distance < nearest) and (high and onDeck(pos) or not high and math.abs(pos.Y-(center.Y-height)) <= 7)
 									and math.abs(pos.X-center.X) <= field.Size.X/2 and math.abs(pos.Z-center.Z) <= field.Size.Z/2
-									and safePath(p,pos) and safePath(pos,center) then
+									and (high or (safePath(p,pos) and safePath(pos,center))) then
 									loot,nearest = token,distance
 								end
 							end
@@ -56244,8 +56249,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						if loot then break end
 					end
 					if not loot then return false end
-					platform.CanCollide = false
-					local target = Vector3.new(loot.Position.X,loot.Position.Y+1,loot.Position.Z)
+					platform.CanCollide = high
+					local target = Vector3.new(loot.Position.X,high and (center.Y+3.5) or (loot.Position.Y+1),loot.Position.Z)
+					if nearest < 4 then arrived = now return true end
 					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
 					motion = TweenService:Create(antRoot,TweenInfo.new(nearest/speed,Enum.EasingStyle.Linear),
 						{CFrame=CFrame.new(target)*antRoot.CFrame.Rotation})
@@ -56261,7 +56267,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						platform.CanTouch = false
 						platform.CanQuery = false
 						platform.Transparency = 1
-						platform.Size = Vector3.new(16, 1, 2*pitch + 10)
+						platform.Size = Vector3.new(64, 1, 2*pitch + 10)
 						platform.Position = center
 						platform.Parent = workspace
 						antHumanoid:MoveTo(antRoot.Position)
@@ -70080,6 +70086,7 @@ which bees and get all 3 targets if
 					end
 				end)
 				antMethod.Set(cfg.ant.method == "Walk" and "Walk" or "Tween")
+				antFolder.AddSwitch("Tween · Chỉ nhặt token trên bục", nil, "ant", "platformloot")
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
 				antFolder.AddSwitch("Auto Ant Amulet", nil, "amulet", "ant")
 				antFolder.AddSwitch("Auto Keep Old", nil, "amulet", "ant2")
