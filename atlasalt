@@ -56138,7 +56138,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local antHumanoid = getHumanoid()
 				local baseY = antRoot.Position.Y
 				local function antHeight()
-					return math.clamp(tonumber(cfg.ant.platformheight) or 8, 4, 16)
+					return math.clamp(tonumber(cfg.ant.platformheight) or 8, 4, 25)
 				end
 				local height = antHeight()
 				local center = Vector3.new(field.Position.X, baseY + height, field.Position.Z)
@@ -70106,7 +70106,7 @@ which bees and get all 3 targets if
 				end)
 				antMethod.Set(cfg.ant.method == "Walk" and "Walk" or "Tween")
 				antFolder.AddSwitch("Tween · Chỉ nhặt token trên bục", nil, "ant", "platformloot")
-				antFolder.AddSlider("Độ cao bục Ant", nil, 4, 16, "ant", "platformheight", { Left = true })
+				antFolder.AddSlider("Độ cao bục Ant", nil, 4, 25, "ant", "platformheight", { Left = true })
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
 				antFolder.AddSwitch("Auto Ant Amulet", nil, "amulet", "ant")
 				antFolder.AddSwitch("Auto Keep Old", nil, "amulet", "ant2")
