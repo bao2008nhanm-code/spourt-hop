@@ -332,7 +332,7 @@ local cfg = {
 		star3 = false,
 		star4 = false,
 	},
-	ant = { enabled = false, antpass = false, method = "Tween", platformloot = true },
+	ant = { enabled = false, antpass = false, method = "Tween", platformloot = true, platformheight = 8 },
 	beesmas = {
 		beesmasfeast = false,
 		candles = false,
@@ -56136,8 +56136,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end))
 				local antRoot = getRootPart()
 				local antHumanoid = getHumanoid()
-				local height = 16
-				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
+				local baseY = antRoot.Position.Y
+				local function antHeight()
+					return math.clamp(tonumber(cfg.ant.platformheight) or 8, 4, 16)
+				end
+				local height = antHeight()
+				local center = Vector3.new(field.Position.X, baseY + height, field.Position.Z)
+				local lastNotice
 				local platform, motion, guard
 				local function cancelAntMotion()
 					if guard then guard:Disconnect() guard = nil end
@@ -56280,6 +56285,20 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 								standAboveAntField()
 							end
 						end)
+					end
+					local requested = antHeight()
+					if requested ~= height then
+						if motion then motion:Cancel() motion = nil end
+						loot, arrived, scanAt = nil, nil, os.clock()+0.4
+						height = requested
+						center = Vector3.new(center.X,baseY+height,center.Z)
+						platform.CanCollide = false
+						platform.Position = center
+					end
+					local notice = cfg.antilag.bees and "Đang ẩn ong · Tắt Hide Bees" or ("Tween · Bục +"..height.." studs")
+					if notice ~= lastNotice then
+						lastNotice = notice
+						antStatus(notice)
 					end
 					local p = antRoot.Position
 					evadeMower(p)
@@ -70087,6 +70106,7 @@ which bees and get all 3 targets if
 				end)
 				antMethod.Set(cfg.ant.method == "Walk" and "Walk" or "Tween")
 				antFolder.AddSwitch("Tween · Chỉ nhặt token trên bục", nil, "ant", "platformloot")
+				antFolder.AddSlider("Độ cao bục Ant", nil, 4, 16, "ant", "platformheight", { Left = true })
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
 				antFolder.AddSwitch("Auto Ant Amulet", nil, "amulet", "ant")
 				antFolder.AddSwitch("Auto Keep Old", nil, "amulet", "ant2")
