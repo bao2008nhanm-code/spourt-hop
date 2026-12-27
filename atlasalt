@@ -1,6 +1,6 @@
 -- made by retarded chris
 -- edited by sexy nahrello 
-
+local function restartAtlasV25(...)
 
 if not getthreadidentity or getthreadidentity()<8 then return(cloneref and cloneref(game:GetService("StarterGui")) or game:GetService("StarterGui")):SetCore("SendNotification",{Title="Warning",Text="Your executor is not supported.",Duration=10})end
 
@@ -72919,8 +72919,7 @@ more accurate dodging]],
 						else
 							result.webhook = {}
 							result.detected = {}
-							result.toys.stackselect = false
-							result.toys.discardselect = false
+							if result.toys then result.toys.stackselect, result.toys.discardselect = false, false end
 							setclipboard(HttpService:JSONEncode(result))
 							ui.Notify("Config", "Exported config " .. config2 .. " to clipboard")
 						end
@@ -72945,37 +72944,30 @@ more accurate dodging]],
 					end
 				end, 96)
 
+				local switchingPreset = false
+				local function applyPreset(name)
+					if switchingPreset then return end
+					local ok, err = pcall(function()
+						local file = name .. ".json"
+						local path = "atlas/" .. file
+						if not isfile(path) then error("Không tìm thấy " .. file, 0) end
+						local data = HttpService:JSONDecode(readfile(path))
+						if type(data) ~= "table" then error("Preset không hợp lệ", 0) end
+						local pointer = "atlas-" .. localPlayer.Name .. ".json"
+						writefile(pointer, file)
+						if readfile(pointer) ~= file then error("Không lưu được lựa chọn preset", 0) end
+					end)
+					if not ok then ui.Notify("Config Error", tostring(err)) return end
+					switchingPreset = true
+					ui.Notify("Config", "Đang áp dụng " .. name)
+					task.defer(function()
+						if _G.atlas == ScreenGui then
+							restartAtlasV25()
+						end
+					end)
+				end
 				Settings.AddButton("Load Config", function()
-					if not isfile("atlas/" .. config2 .. ".json") then
-						ui.Notify("Config", "Config not found")
-					else
-						writefile("atlas-" .. localPlayer.Name .. ".json", config2 .. ".json")
-						task.wait(0.1)
-
-						-- Reload THIS edited script from a local file instead of downloading the original from GitHub
-						-- (the original refuses to run for blacklisted accounts and freezes the game).
-						-- Viet69: nap lai CHINH ban Viet69 dang chay (ban dong goi luu ma nguon vao _G.Viet69Src),
-						-- khong tai ban Atlas cu tren GitHub nua.
-						local localScript = type(_G.atlaspath) == "string" and isfile(_G.atlaspath) and _G.atlaspath or nil
-
-						local chunk, loadError
-
-						if type(_G.Viet69Src) == "string" and #_G.Viet69Src > 0 then
-							chunk, loadError = loadstring(_G.Viet69Src)
-						elseif localScript then
-							chunk, loadError = loadstring(readfile(localScript))
-						else
-							loadError = "khong tim thay ma nguon Viet69"
-						end
-
-						if not chunk then
-							ui.Notify("Config", "Selected " .. config2 .. ". Couldn't reload (" .. tostring(loadError) .. "), re-execute manually.")
-							return
-						end
-
-						-- spawn on its own thread so it survives the old UI being destroyed
-						task.spawn(chunk)
-					end
+					applyPreset(config2)
 				end, 86)
 
 				Settings.AddHorizontalAlignment(10)
@@ -73005,44 +72997,49 @@ more accurate dodging]],
 					add(baseName)
 				end)
 
-				Settings.AddTextBox("Import Config", function(configJson)
-					if configJson == "" or not string.find(configJson, "{") or not string.find(configJson, "}") then
-						ui.Notify("Config", "Invalid config data")
-					else
-						local ok, result = pcall(HttpService.JSONDecode, HttpService, configJson)
-
-						if not ok then
-							warn(result)
-							ui.Notify("Config Error", "Failed to import config")
-							return
+				local function importPreset(raw)
+					if switchingPreset or raw == "" then return end
+					local ok, name = pcall(function()
+						if type(raw) ~= "string" then error("Không đọc được JSON", 0) end
+						raw = raw:gsub("^\239\187\191", ""):match("^%s*(.-)%s*$")
+						local result = HttpService:JSONDecode(raw)
+						if type(result) == "string" then result = HttpService:JSONDecode(result) end
+						if type(result) ~= "table" then error("Cần JSON cấu hình Atlas", 0) end
+						local known = false
+						for section, value in pairs(result) do
+							if type(cfg[section]) == "table" and section ~= "webhook" and section ~= "detected" then
+								if type(value) ~= "table" then error("Sai định dạng mục " .. section, 0) end
+								for key in pairs(value) do
+									if cfg[section][key] ~= nil then known = true break end
+								end
+							end
 						end
-
-						local fileName = "Preset 1.json"
-
-						while isfile("atlas/" .. fileName) do
-							fileName = string.gsub(fileName, "%d", function(n)
-								return tonumber(n) + 1
-							end)
-						end
-
-						result.webhook = nil
-						result.detected = nil
-
-						if result.toys then
-							result.toys.stackselect = nil
-						end
-
-						if result.toys then
-							result.toys.discardselect = nil
-						end
-
-						local add = configDropdown.Add
-						local baseName = string.gsub(fileName, ".json", "")
-						add(baseName)
-						writefile("atlas/" .. fileName, HttpService:JSONEncode(result))
-						ui.Notify("Config", "Imported config as " .. string.gsub(fileName, ".json", ""))
-					end
-				end, nil, nil, { Clear = true, Size = 200 })
+						if not known then error("Không có cài đặt V25 tương thích", 0) end
+						result.webhook, result.detected = nil, nil
+						if result.toys then result.toys.stackselect, result.toys.discardselect = nil, nil end
+						local i = 1
+						while isfile("atlas/Preset " .. i .. ".json") do i = i + 1 end
+						local base = "Preset " .. i
+						local path = "atlas/" .. base .. ".json"
+						local json = HttpService:JSONEncode(result)
+						writefile(path, json)
+						if readfile(path) ~= json then error("Dữ liệu lưu không đầy đủ", 0) end
+						return base
+					end)
+					if not ok then ui.Notify("Config Error", "Không thể nhập: " .. tostring(name)) return end
+					config2 = name
+					configDropdown.Add(name)
+					configDropdown.SetValue(name)
+					applyPreset(name)
+				end
+				Settings.AddTextBox("Import Config", importPreset, nil, nil, { Clear = true, Size = 200 })
+				if type(getclipboard) == "function" then
+					Settings.AddButton("Import from Clipboard", function()
+						local ok, data = pcall(getclipboard)
+						if ok and type(data) == "string" and data ~= "" then importPreset(data)
+						else ui.Notify("Config", "Hãy dán JSON vào ô Import Config") end
+					end)
+				end
 
 				Settings.Toggle(true, true)
 			end
@@ -74209,3 +74206,5 @@ buffs = nil
 handleAmuletPopup = nil
 nextMoveTime = nil
 collectObject = nil
+end
+return restartAtlasV25(...)
