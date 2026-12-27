@@ -4663,8 +4663,20 @@ do
 						end
 					end
 				end
-
+				local farmNames
+				if field and configSource=="autofarm" and (configKey=="field1" or configKey=="field2" or configKey=="field3") then
+					farmNames={}
+					dropdownApi.SyncFields=function()
+						for k in pairs(items) do
+							if not farmNames[k] then dropdownApi.Add(k) end
+						end
+					end
+				end
 				dropdownApi.Add = function(itemName, isSelected)
+					if farmNames then
+						if farmNames[itemName] then return end
+						farmNames[itemName]=true
+					end
 					local indentPrefix = "   "
 					local selectedIndent = " "
 					local TextButton3, ImageLabel5 = Instance.new("TextButton")
@@ -4705,6 +4717,7 @@ do
 					TextButton3.TextXAlignment = Enum.TextXAlignment.Left
 					TextButton3.Size = UDim2.new(1, 0, 0, 20)
 					TextButton3.Parent = objects
+					if farmNames and isOpen then dropdownApi.Toggle(true) end
 					TextButton3.ZIndex = 2
 					local UICorner7 = Instance.new("UICorner")
 					UICorner7.Name = "UICorner"
@@ -4865,6 +4878,11 @@ do
 				end
 
 				textButton2.MouseButton1Click:Connect(function()
+					if not isOpen and farmNames and state.trips then
+						state.trips.refresh=0
+						pcall(state.trips.checkFields)
+						dropdownApi.SyncFields()
+					end
 					dropdownApi.Toggle(not isOpen)
 				end)
 
@@ -7232,7 +7250,134 @@ do
 		partycogturret = {},
 		partymegamech = {},
 	}
-
+	-- Serialize trips and retain one farm target across short scheduler passes.
+	do
+	 local r={history={},failures={},refresh=0}
+	 state.trips=r
+	 function r.reset()
+	  r.batch=nil
+	  r.hold,r.owner,r.phase,r.history,r.failures,r.backoff=nil,nil,nil,{},{},nil
+	 end
+	 function r.hiveJobs()
+	  local jobs={toyUse.altGifted,toyUse.altHQ,toyUse.hiveLevel}
+	  local function enabled(i)
+	   if i==1 then return cfg.toys.altgifted end
+	   if i==2 then return cfg.toys.althq end
+	   return cfg.hive.autolevel
+	  end
+	  local now=os.clock()
+	  local batch=r.batch
+	  if batch then
+	   local i=batch.index
+	   local job=jobs[i]
+	   if enabled(i) and now<batch.deadline and batch.character==localPlayer.Character then
+	    if now<(job.nextCheck or 0) then task.wait(.1) return true end
+	    if job.step() or job.purchase or job.pending then return true end
+	   end
+	   r.batch=nil
+	   r.cursor=i%3+1
+	   return false
+	  end
+	  for offset=0,2 do
+	   local i=((r.cursor or 1)-1+offset)%3+1
+	   local job=jobs[i]
+	   if enabled(i) and job.step() then
+	    r.batch={index=i,character=localPlayer.Character,deadline=os.clock()+(i==3 and 45 or 18)}
+	    return true
+	   end
+	  end
+	  return false
+	 end
+	 function r.alive(t)
+	  return t and coroutine.status(t)~="dead"
+	 end
+	 function r.busy()
+	  return r.alive(r.owner) or (r.alive(r.runner) and r.phase~=nil and r.phase~="field")
+	 end
+	 function r.rare(pos)
+	  if r.busy() then return false end
+	  if r.hold and r.alive(r.runner) then
+	   local root=localPlayer.Character and localPlayer.Character:FindFirstChild("HumanoidRootPart")
+	   return root and (root.Position-pos).Magnitude<=25 and getFieldAt(pos)==currentField
+	  end
+	  return true
+	 end
+	 function r.checkFields()
+	  if not controls or not controls.Field or os.clock()<r.refresh then return end
+	  r.refresh=os.clock()+2
+	  local gates=workspace:FindFirstChild("Gates")
+	  if not gates then return end
+	  local level=state.bees or 0
+	  for _,n in ipairs({35,30,25,20,15,10,5}) do
+	   local gate=gates:FindFirstChild(n.." Bee Gate")
+	   local door=gate and gate:FindFirstChild("Door")
+	   if door and not door.CanCollide then level=math.max(level,n) break end
+	  end
+	  if level~=r.synced then
+	   state.bees=level
+	   updateAvailableFields(false)
+	   r.synced=level
+	  end
+	  for _,key in ipairs({"Field","Field 2","Field 3"}) do
+	   local menu=controls[key]
+	   if menu and menu.SyncFields then menu.SyncFields() end
+	  end
+	 end
+	 function r.begin(name,options,material)
+	  r.hold={name=name,options=table.clone(options),material=material,
+	   character=localPlayer.Character,untilAt=os.clock()+(material and 75 or 24),check=0,
+	   quest=cfg.autoquest.enabled,field=cfg.autofarm.field1,follow=cfg.misc.follow}
+	 end
+	 function r.current()
+	  local h=r.hold
+	  if not h then return end
+	  local now=os.clock()
+	  if now>=h.untilAt or localPlayer.Character~=h.character or h.quest~=cfg.autoquest.enabled
+	   or h.field~=cfg.autofarm.field1 or h.follow~=cfg.misc.follow
+	   or not workspace.FlowerZones:FindFirstChild(h.name) then
+	   r.hold=nil
+	   return
+	  end
+	  if h.material and now>=h.check then
+	   h.check=now+2
+	   if not (cfg.toys.progalt or cfg.toys.blenderalt) or Viet69Blender.alt.field()~=h.name then
+	    r.hold=nil
+	    return
+	   end
+	  end
+	  return h
+	 end
+	 function r.run(key,fn,...)
+	  local me=coroutine.running()
+	  if r.owner==me then return fn(...) end
+	  if r.alive(r.owner) or (r.alive(r.runner) and r.runner~=me and r.phase and r.phase~="field") then
+	   error("return",0)
+	  end
+	  local now=os.clock()
+	  local f=r.failures[key]
+	  if f and now<f.retry then task.wait(math.min(.5,f.retry-now)) error("return",0) end
+	  local hist=r.history
+	  if r.runner==me and r.phase~="combat" and r.phase~="convert" and hist[1]~=key then
+	   if hist[2]==key and hist[3]==hist[1] and now-(hist.at or 0)<10 then
+	    hist[3]=nil
+	    task.wait(2)
+	    if not cfg or state.stop or not cfg.autofarm.enabled then error("return",0) end
+	   end
+	   hist[3],hist[2],hist[1],hist.at=hist[2],hist[1],key,os.clock()
+	  end
+	  r.owner=me
+	  local ok,result=pcall(fn,...)
+	  if r.owner==me then r.owner=nil end
+	  if not ok then
+	   if state and state.tweennoclip then pcall(stopMovement) end
+	   local tries=math.min(4,(f and f.tries or 0)+1)
+	   r.failures[key]={tries=tries,retry=os.clock()+math.min(8,2^(tries-1))}
+	   error(result,0)
+	  end
+	  r.failures[key]=nil
+	  return result
+	 end
+	end
 	if workspace:FindFirstChild("Collectibles") then
 		local function v69(target)
 			local distance = distanceTo(target)
@@ -7249,7 +7394,7 @@ do
 		connections:Add("collectibles", workspace.Collectibles.ChildAdded:Connect(function(n)
 			local u = n.FrontDecal.Texture
 
-			if cfg.detected.fastraretween and not state.stop and not state.fasttween and not state.stopfasttween and (state.rares[string.match(u, "%d+")] or state.rares.Sticker and n:FindFirstChild("Spots")) then
+			if cfg.detected.fastraretween and state.trips.rare(n.Position) and not state.stop and not state.fasttween and not state.stopfasttween and (state.rares[string.match(u, "%d+")] or state.rares.Sticker and n:FindFirstChild("Spots")) then
 				v69(n.Position)
 			elseif u == "rbxassetid://1629547638" then
 				tracked.tokenlink[n] = true
@@ -9114,7 +9259,17 @@ do
 			end
 		end
 	end
-
+	do
+		local point,field=goTo,goToField
+		goTo=function(target,label,gentle)
+			if distanceTo(target)<=10 then return end
+			return state.trips.run("point:"..tostring(label or target),point,target,label,gentle)
+		end
+		goToField=function()
+			if getFieldAt(getRootPart().Position)==currentField then return end
+			return state.trips.run("field:"..tostring(currentFieldName),field)
+		end
+	end
 	handlers["Pineapple Patch"] = function(waypoint)
 		useToyAt("Red Cannon", "Fire the Red Cannon")
 		task.wait(1.85)
@@ -43914,7 +44069,7 @@ do
 			end
 		end,
 		TokenSpawn = function(tokenData)
-			if not cfg.detected.fastraretween or not (not state.stop and not state.fasttween and not state.stopfasttween and not (not state.rares[string.match(tokenData.Icon, "%d+")] and (not state.rares.Sticker or not tokenData.Rainbow))) then
+			if not cfg.detected.fastraretween or not state.trips.rare(tokenData.Pos) or not (not state.stop and not state.fasttween and not state.stopfasttween and not (not state.rares[string.match(tokenData.Icon, "%d+")] and (not state.rares.Sticker or not tokenData.Rainbow))) then
 				if tokenData.Icon ~= "rbxassetid://1629547638" then
 					local tokenEntry = { Name = true, Position = tokenData.Pos, Rainbow = tokenData.Rainbow, Icon = tokenData.Icon, Ability = tokenData.Ability, Tag = tokenData.Tag, Kind = tokenData.Type or tokenData.Name }
 					threadCount += 1
@@ -56883,6 +57038,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					else
 						Viet69Blender.batch.retryAt = 0
 					end
+				return nil
 				end
 				return job.field
 			end
@@ -68156,7 +68312,9 @@ do
 		end
 	end
 
-	local function v134()
+	local function v134(held)
+		local autofarm,toys=cfg.autofarm,cfg.toys
+		if not held then
 		if cfg.beesmas.roboparty then
 			doRoboParty()
 		end
@@ -68211,8 +68369,6 @@ do
 			farmPuffshroom()
 		end
 
-		local autofarm = cfg.autofarm
-		local toys = cfg.toys
 
 		if toys.altwealthclock then toyUse:Do("Wealth Clock") end
 		if toys.altglue then toyUse:Do("Glue Dispenser") end
@@ -68259,7 +68415,7 @@ do
 				end
 			end
 		end
-
+		end
 		if not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(true) then
 			reportStatus(1)
 
@@ -68273,8 +68429,13 @@ do
 				end
 			end
 
-			setField(autofarm.field1)
-			local options = { blooms = autofarm.farmblooms }
+			local options
+			if held then
+				setField(held.name)
+				options=table.clone(held.options)
+			else
+				setField(autofarm.field1)
+				options={blooms=autofarm.farmblooms}
 
 			if not cfg.misc.follow or cfg.misc.follow == "None" then
 				if cfg.misc.farmmultiplefields then
@@ -68571,14 +68732,18 @@ do
 					options = { loot = not autofarm.farmleaves }
 				end
 			end
-
+			end
 			if currentFieldName == "Stump Field" then
 				killStumpSnail(true)
 			end
 
 			reportStatus(1, currentFieldName)
 			goToField()
-
+			if not held then
+				local material=(toys.progalt or toys.blenderalt) and Viet69Blender.alt.field()==currentFieldName
+				state.trips.begin(currentFieldName,options,material)
+			end
+			state.trips.phase="field"
 			if currentFieldName ~= "Mountain Top Field" or not tracked.mondo then
 				if cfg.combat.avoidmobs then
 					getAggroMobs()
@@ -68699,14 +68864,23 @@ do
 				farmStep({ avoid = v136, skipoverlap = true })
 			end
 		elseif shouldConvert() then
+			state.trips.phase="convert"
+			local started=os.clock()
 			convertHoney()
+			if held and state.trips.hold==held then
+				held.untilAt=math.max(os.clock()+6,held.untilAt+os.clock()-started)
+			end
 		end
 	end
 
 	autofarmLoop = function()
+		local trips=state.trips
+		trips.reset()
+		trips.runner=coroutine.running()
 		while RunService.Heartbeat:Wait() do
 			if not state.stop and not state.fasttween then
-				if getHumanoid().Health == 0 then
+			if getHumanoid().Health == 0 then
+				trips.reset()
 					localPlayer.CharacterAdded:Wait()
 					task.wait(1)
 					state.stopface = nil
@@ -68715,20 +68889,24 @@ do
 					state.stopfasttween = nil
 				end
 
-				local n, O = pcall(function()
+			local n, O = pcall(function()
+				trips.phase="tasks"
+				local held=trips.current()
+				if held then return v134(held) end
 					if cfg.rbc.enabled then
 						rbcAmuletCheck()
 					end
 
 					closePopups()
-					if cfg.ant.enabled and doAntChallenge(true) then return end
-					if cfg.toys.altgifted and toyUse.altGifted.step() then return end
-					if cfg.toys.althq and toyUse.altHQ.step() then return end
-					if cfg.hive.autolevel and toyUse.hiveLevel.step() then return end
+					if not trips.batch and cfg.ant.enabled and doAntChallenge(true) then return end
+					if trips.hiveJobs() then return end
+					trips.phase="combat"
 					v127()
+					trips.phase="tasks"
 					v134()
 				end)
-
+			trips.phase=nil
+			if not n and O~="return" then trips.hold=nil end
 				if not n and O ~= "return" and not string.find(O, "invalid key to 'next'", 1, true) then
 					task.wait()
 					logger.warn(O)
@@ -69010,6 +69188,7 @@ do
 
 	threads:Add("Stats", function()
 		while task.wait(1) do
+			if state and state.trips then pcall(state.trips.checkFields) end
 			if cfg.toys.altvic then pcall(toyUse.altVic.ready) end
 			local n = os.clock() - state.start
 			local P = localPlayer.CoreStats.Honey.Value - state.honeyatstart
