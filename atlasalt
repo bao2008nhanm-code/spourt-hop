@@ -332,7 +332,7 @@ local cfg = {
 		star3 = false,
 		star4 = false,
 	},
-	ant = { enabled = false, antpass = false, method = "Tween", platformloot = true, platformheight = 8 },
+	ant = { enabled = false, antpass = false, method = "Tween" },
 	beesmas = {
 		beesmasfeast = false,
 		candles = false,
@@ -43916,7 +43916,7 @@ do
 		TokenSpawn = function(tokenData)
 			if not cfg.detected.fastraretween or not (not state.stop and not state.fasttween and not state.stopfasttween and not (not state.rares[string.match(tokenData.Icon, "%d+")] and (not state.rares.Sticker or not tokenData.Rainbow))) then
 				if tokenData.Icon ~= "rbxassetid://1629547638" then
-					local tokenEntry = { Name = true, Position = tokenData.Pos, Rainbow = tokenData.Rainbow, Icon = tokenData.Icon }
+					local tokenEntry = { Name = true, Position = tokenData.Pos, Rainbow = tokenData.Rainbow, Icon = tokenData.Icon, Ability = tokenData.Ability, Tag = tokenData.Tag, Kind = tokenData.Type or tokenData.Name }
 					threadCount += 1
 					tracked.tokens[tokenEntry] = true
 
@@ -56136,13 +56136,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end))
 				local antRoot = getRootPart()
 				local antHumanoid = getHumanoid()
-				local baseY = antRoot.Position.Y
-				local function antHeight()
-					return math.clamp(tonumber(cfg.ant.platformheight) or 8, 4, 25)
-				end
-				local height = antHeight()
-				local center = Vector3.new(field.Position.X, baseY + height, field.Position.Z)
-				local lastNotice
+				local height = 16
+				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
 				local function cancelAntMotion()
 					if guard then guard:Disconnect() guard = nil end
@@ -56211,18 +56206,49 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					return true
 				end
-				local function onDeck(pos)
-					return math.abs(pos.Y-(center.Y+3.5)) <= 3 and math.abs(pos.X-center.X) <= 30
-						and math.abs(pos.Z-center.Z) <= pitch+1 and (pos-center).Magnitude <= 30
+				local antRanks = {impale=1, impaletoken=1, rage=2, ragetoken=2}
+				local antIcons = {}
+				local function abilityRank(name)
+					if type(name) == "string" then return antRanks[(name:lower():gsub("[%s_%-]", ""))] end
 				end
+				local function iconKey(icon)
+					local s = tostring(icon or "")
+					return s:match("[?&]id=(%d+)") or s:match("rbxassetid://(%d+)") or s:match("^(%d+)$")
+				end
+				-- Resolve ability art once per challenge from replicated templates.
+				for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+					local rank = abilityRank(obj.Name)
+					if rank then
+						local art = obj:FindFirstChild("Icon",true) or obj:FindFirstChild("FrontDecal",true) or obj
+						local icon
+						if art:IsA("Decal") then icon = art.Texture
+						elseif art:IsA("ImageLabel") or art:IsA("ImageButton") then icon = art.Image
+						elseif art:IsA("StringValue") then icon = art.Value end
+						local id = iconKey(icon)
+						if id and id ~= "0" then antIcons[id] = rank end
+					end
+				end
+				local function antTokenRank(token,group)
+					if group == tracked.tokenlink then return 3 end
+					local rank,icon
+					if token.Name == true then
+						rank = abilityRank(token.Ability) or abilityRank(token.Tag) or abilityRank(token.Kind)
+						icon = token.Icon
+					else
+						local decal = token:FindFirstChild("FrontDecal")
+						icon = decal and decal.Texture
+						rank = abilityRank(token.Name) or abilityRank(token:GetAttribute("Ability")) or abilityRank(token:GetAttribute("Tag"))
+					end
+					return rank or antIcons[iconKey(icon)] or 4
+				end
+
 				local function lootAntTokens(p,onTop)
-					local high = cfg.ant.platformloot == true
 					local now = os.clock()
 					local clear = warnings[1] <= now and warnings[2] <= now and warnings[3] <= now
 					if loot then
 						local pos = loot.Position
-						if clear and (not high or (onDeck(pos) and p.Y > center.Y+1)) and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
-							and (high or (safePath(p,pos) and safePath(pos,center))) then
+						if clear and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
+							and safePath(p,pos) and safePath(pos,center) then
 							if (pos-p).Magnitude < 4 then
 								arrived = arrived or now
 								if now-arrived < 0.14 then return true end
@@ -56237,26 +56263,25 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					if not onTop or not clear or now < scanAt or (motion and motion.PlaybackState == Enum.PlaybackState.Playing) then return false end
 					scanAt = now+0.15
-					if not high and not safePath(p,p) then return false end
-					local nearest
+					if not safePath(p,p) then return false end
+					local nearest, bestRank
 					for _, group in ipairs({tracked.tokenlink,tracked.tokens}) do
 						for token in pairs(group) do
 							if not visited[token] and (token.Name == true or token.Parent) then
 								local pos = token.Position
+								local rank = antTokenRank(token,group)
 								local distance = (pos-p).Magnitude
-								if (not nearest or distance < nearest) and (high and onDeck(pos) or not high and math.abs(pos.Y-(center.Y-height)) <= 7)
+								if (not bestRank or rank < bestRank or (rank == bestRank and distance < nearest)) and math.abs(pos.Y-(center.Y-height)) <= 7
 									and math.abs(pos.X-center.X) <= field.Size.X/2 and math.abs(pos.Z-center.Z) <= field.Size.Z/2
-									and (high or (safePath(p,pos) and safePath(pos,center))) then
-									loot,nearest = token,distance
+									and safePath(p,pos) and safePath(pos,center) then
+									loot,nearest,bestRank = token,distance,rank
 								end
 							end
 						end
-						if loot then break end
 					end
 					if not loot then return false end
-					platform.CanCollide = high
-					local target = Vector3.new(loot.Position.X,high and (center.Y+3.5) or (loot.Position.Y+1),loot.Position.Z)
-					if nearest < 4 then arrived = now return true end
+					platform.CanCollide = false
+					local target = Vector3.new(loot.Position.X,loot.Position.Y+1,loot.Position.Z)
 					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
 					motion = TweenService:Create(antRoot,TweenInfo.new(nearest/speed,Enum.EasingStyle.Linear),
 						{CFrame=CFrame.new(target)*antRoot.CFrame.Rotation})
@@ -56272,7 +56297,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						platform.CanTouch = false
 						platform.CanQuery = false
 						platform.Transparency = 1
-						platform.Size = Vector3.new(64, 1, 2*pitch + 10)
+						platform.Size = Vector3.new(16, 1, 2*pitch + 10)
 						platform.Position = center
 						platform.Parent = workspace
 						antHumanoid:MoveTo(antRoot.Position)
@@ -56285,20 +56310,6 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 								standAboveAntField()
 							end
 						end)
-					end
-					local requested = antHeight()
-					if requested ~= height then
-						if motion then motion:Cancel() motion = nil end
-						loot, arrived, scanAt = nil, nil, os.clock()+0.4
-						height = requested
-						center = Vector3.new(center.X,baseY+height,center.Z)
-						platform.CanCollide = false
-						platform.Position = center
-					end
-					local notice = cfg.antilag.bees and "Đang ẩn ong · Tắt Hide Bees" or ("Tween · Bục +"..height.." studs")
-					if notice ~= lastNotice then
-						lastNotice = notice
-						antStatus(notice)
 					end
 					local p = antRoot.Position
 					evadeMower(p)
@@ -70105,8 +70116,6 @@ which bees and get all 3 targets if
 					end
 				end)
 				antMethod.Set(cfg.ant.method == "Walk" and "Walk" or "Tween")
-				antFolder.AddSwitch("Tween · Chỉ nhặt token trên bục", nil, "ant", "platformloot")
-				antFolder.AddSlider("Độ cao bục Ant", nil, 4, 25, "ant", "platformheight", { Left = true })
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
 				antFolder.AddSwitch("Auto Ant Amulet", nil, "amulet", "ant")
 				antFolder.AddSwitch("Auto Keep Old", nil, "amulet", "ant2")
