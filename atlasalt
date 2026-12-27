@@ -332,7 +332,7 @@ local cfg = {
 		star3 = false,
 		star4 = false,
 	},
-	ant = { enabled = false, antpass = false },
+	ant = { enabled = false, antpass = false, method = "Tween" },
 	beesmas = {
 		beesmasfeast = false,
 		candles = false,
@@ -56171,9 +56171,70 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				connections:Add("LawnmowerRemove", antChallenge.Obstacles.ChildRemoved:Connect(function()
 					mowerLane = nil
 				end))
-
+				local antRoot = getRootPart()
+				local antY = antRoot.Position.Y
+				local motion, destination, token, nextPick
+				local function cancelAntMotion()
+					if motion then motion:Cancel() end
+					motion, destination, token, nextPick = nil, nil, nil, nil
+				end
+				local function moveAnt(options)
+					if cfg.ant.method == "Walk" then
+						if motion then cancelAntMotion() end
+						return collectTarget(options)
+					end
+					local now = os.clock()
+					if nextPick and now < nextPick then return true end
+					if destination then
+						local close = (destination - antRoot.Position).Magnitude < 2
+						if close and token and distanceTo(token.Position) < 4 then
+							tracked.tokenlink[token], tracked.tokens[token] = nil, nil
+						end
+						if not close and motion.PlaybackState == Enum.PlaybackState.Playing
+							and (not token or token.Name == true or token.Parent)
+							and not isPathClear(destination, options.avoid, true) then
+							nextPick = now + 0.08
+							return true
+						end
+						cancelAntMotion()
+					end
+					local kind, object = pickTarget(options)
+					local target
+					if kind == "Token" and object then
+						target = object.Position
+					elseif typeof(object) == "Vector3" then
+						target = object
+					elseif typeof(object) == "Instance" and object:IsA("BasePart") then
+						target = object.Position
+					end
+					local function inArena(point)
+						return point and math.abs(point.X - field.Position.X) <= field.Size.X/2
+							and math.abs(point.Z - field.Position.Z) <= field.Size.Z/2
+					end
+					if not inArena(target) or isPathClear(target, options.avoid, true) then
+						kind = nil
+						target = randomFieldPosition(options, false)
+					end
+					nextPick = now + 0.08
+					if not inArena(target) or not antChallenge.Busy.Value or cfg.ant.method == "Walk"
+						or state.stop or not antRoot.Parent or getHumanoid().Health <= 0 then return true end
+					local goal = Vector3.new(target.X, antY, target.Z)
+					local distance = (goal - antRoot.Position).Magnitude
+					if kind == "Token" and distance < 2 and distanceTo(target) < 4 then
+						tracked.tokenlink[object], tracked.tokens[object] = nil, nil
+						return true
+					end
+					if distance < 1 or isPathClear(goal, options.avoid, true) then return true end
+					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6, 1, 12)*10
+					local info = TweenInfo.new(distance/speed, Enum.EasingStyle.Linear)
+					motion = TweenService:Create(antRoot, info, {CFrame = CFrame.new(goal) * antRoot.CFrame.Rotation})
+					destination = goal
+					token = kind == "Token" and object or nil
+					motion:Play()
+					return true
+				end
 				while not (not antChallenge.Busy.Value or not (os.clock() - now3 < 300)) do
-					if not RunService.Heartbeat:Wait() then
+					if not RunService.Heartbeat:Wait() or not antChallenge.Busy.Value or state.stop or not antRoot.Parent or getHumanoid().Health <= 0 then
 						break
 					end
 					local antChallenge2 = cfg.combat.stingers and cfg.combat.wlstingers and cfg.combat.wlstingers["Ant Challenge"]
@@ -56186,19 +56247,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local avoidMap = {}
 
 					for k in pairs(tracked.mobs) do
-						if not string.find(k.Name, "Ant") then
-							if string.find(k.Name, "Giant Ant") then
-								local HumanoidRootPart = k:FindFirstChild("HumanoidRootPart")
-
-								if HumanoidRootPart then
-									avoidMap[HumanoidRootPart.Position] = 25
-								end
-							end
-						else
-							local HumanoidRootPart = k:FindFirstChild("HumanoidRootPart")
-
-							if HumanoidRootPart then
-								avoidMap[HumanoidRootPart.Position] = 15
+						if string.find(k.Name, "Ant") then
+							local root = k:FindFirstChild("HumanoidRootPart")
+							if root then
+								local giant = cfg.ant.method == "Tween" and string.find(k.Name, "Giant Ant")
+								avoidMap[root.Position] = giant and 25 or 15
 							end
 						end
 					end
@@ -56225,7 +56278,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 					local farmOptions = { loot = true, avoid = avoidMap }
 
-					if not collectTarget(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
+					if not moveAnt(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
 						local target = randomFieldPosition(farmOptions, true)
 
 						if not target then
@@ -56243,7 +56296,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					end
 				end
-
+				cancelAntMotion()
 				threads:Cancel("Lawnmower")
 				connections:Cancel("LawnmowerRemove")
 				inventory.time["Ant Pass"] = os.clock()
@@ -69953,6 +70006,14 @@ which bees and get all 3 targets if
 				mondoFolder.AddSlider("Time Before Spawning (seconds)", nil, 1, 60, "combat", "mondopreptime", { Left = true })
 				antFolder.AddLabel("Fire cannot be dodged if hide flowers is enabled")
 				antFolder.AddSwitch("Auto Ant Challenge", nil, "ant", "enabled")
+				local antMethod = antFolder.AddDropdown("Kill Method", { "Walk", "Tween" }, nil, function(value)
+					if value ~= "Walk" and value ~= "Tween" then return end
+					if cfg.ant.method ~= value then
+						cfg.ant.method = value
+						saveConfig()
+					end
+				end)
+				antMethod.Set(cfg.ant.method == "Walk" and "Walk" or "Tween")
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
 				antFolder.AddSwitch("Auto Ant Amulet", nil, "amulet", "ant")
 				antFolder.AddSwitch("Auto Keep Old", nil, "amulet", "ant2")
