@@ -68286,7 +68286,7 @@ do
 		local g = {nextCheck=0}
 		toyUse.altGifted = g
 		local names = {"Bronze","Silver","Gold","Diamond","Supreme"}
-		local budgets = {2e9,5e9,10e9,50e9,100e9}
+		local budgets = {500e6,1.5e9,5e9,25e9,100e9}
 		local allowed = {}
 		for kind in string.gmatch("Bomber Brave Bumble Cool Hasty Looker Rad Rascal Stubborn Bubble Bucko Commander Demo Exhausted Fire Frosty Honey Rage Riley Shocked Baby Carpenter Demon Diamond Lion Music Ninja Shy", "%a+") do
 			allowed[kind] = true
@@ -71695,8 +71695,8 @@ which bees and get all 3 targets if
 				giftedFolder.AddSwitch("Tự nâng Star Amulet",nil,"toys","giftStar")
 				giftedFolder.AddSlider("Quay thêm tìm Blue Pollen",nil,0,5,"toys","blueExtra")
 				gift.amuletLabel=giftedFolder.AddLabel("Ưu tiên Blue Pollen · Không quay lại SSA")
-				giftedFolder.AddLabel("Bronze 2B · Silver 5B · Gold 10B")
-				giftedFolder.AddLabel("Diamond 50B · Supreme 100B")
+				giftedFolder.AddLabel("Bronze 500M · Silver 1.5B · Gold 5B")
+				giftedFolder.AddLabel("Diamond 25B · Supreme 100B")
 				gift.label = giftedFolder.AddLabel("Chờ bật tìm Gifted")
 				gift.label.TextWrapped = true
 				gift.label.Size = UDim2.new(1,-10,0,44)
