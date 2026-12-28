@@ -1773,10 +1773,10 @@ do
 		["Stinger target"] = "Số Stinger cần có",
 		["Auto Vic off"] = "Đã tắt tự đánh Vic",
 		["Waiting for Stinger count"] = "Đang chờ số Stinger trong kho",
-		["Target reached"] = "Đã đủ, dừng đánh Vic",
+		["Target reached"] = "Đủ Stinger · Tạm dừng, thiếu sẽ tự đánh lại",
 		["Enable Autofarm"] = "Cần bật Autofarm",
 		["%.0f more needed"] = "Còn thiếu %.0f",
-		["Uses Autofarm and Combat level filters. Replaces continuous Vicious hunting and turns off at the Stinger target."] = "Cần bật Autofarm. Dùng bộ lọc cấp trong Combat, thay cho chế độ đánh Vic liên tục và tự tắt khi đủ Stinger.",
+		["With Autofarm, pauses Vicious hunting at the Stinger target and resumes below it. Uses Combat level filters."] = "Cần bật Autofarm. Dùng bộ lọc cấp trong Combat. Đủ Stinger thì tạm dừng, thiếu sẽ tự đánh lại.",
 		["Auto Vicious Bee"] = "Tự động Vicious Bee",
 		["Auto HQ Royal Jelly"] = "Tự dùng Jelly mở HQ đỏ và xanh",
 		["Auto Wealth Clock"] = "Tự động nhận Wealth Clock",
@@ -61523,7 +61523,6 @@ do
 
 			local progress = string.format("Stinger %.0f/%.0f", count, goal)
 			if count >= goal then
-				vic.switch.Set(false)
 				vic.status.Text = progress .. " · " .. tr("Target reached")
 				return false
 			end
@@ -70682,9 +70681,7 @@ which bees and get all 3 targets if
 				Monsters.AddSwitch("Auto Kill Mantis", nil, "combat", "killMantis")
 				Monsters.AddSwitch("Auto Kill Scorpion", nil, "combat", "killScorpion")
 				Monsters.AddSwitch("Auto Kill Werewolf", nil, "combat", "killWerewolf")
-				toyUse.altVic.manual = viciousFolder.AddSwitch("Auto Kill Vicious Bee", function(on)
-					if on and cfg.toys.altvic and toyUse.altVic.switch then toyUse.altVic.switch.Set(false) end
-				end, "combat", "killvicious")
+				toyUse.altVic.manual = viciousFolder.AddSwitch("Auto Kill Vicious Bee", nil, "combat", "killvicious")
 				viciousFolder.AddSwitch("Gifted Vicious Only", nil, "combat", "giftedvicious")
 				viciousFolder.AddSlider("Min Level", nil, 1, 12, "combat", "viciousmin", { Left = true })
 				viciousFolder.AddSlider("Max Level", nil, 1, 12, "combat", "viciousmax", { Left = true })
@@ -71651,7 +71648,6 @@ which bees and get all 3 targets if
 				end, string.format("%.0f", cfg.toys.altstingertarget), true, { Size = 250 })
 
 				vic.switch = automatic.AddSwitch("Auto Vic", function(on)
-					if on and cfg.combat.killvicious then vic.manual.Set(false) end
 					if not vic.status then return end
 					if on then
 						vic.ready(true)
@@ -71660,7 +71656,7 @@ which bees and get all 3 targets if
 						vic.status.Text = Viet69I18n.tr("Auto Vic off")
 					end
 				end, "toys", "altvic", {
-					Tooltip = "Uses Autofarm and Combat level filters. Replaces continuous Vicious hunting and turns off at the Stinger target.",
+					Tooltip = "With Autofarm, pauses Vicious hunting at the Stinger target and resumes below it. Uses Combat level filters.",
 				})
 				vic.status = automatic.AddLabel("Auto Vic off")
 				vic.status.TextWrapped = true
