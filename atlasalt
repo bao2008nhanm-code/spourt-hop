@@ -44450,7 +44450,28 @@ do
 		-- Viet69: bam "Keep Old" MOT lan roi doi popup thu nho xong (khoang 0.2s). Ban cu bam lai moi frame, may PC
 		-- FPS cao thi moi lan bam lai lam hieu ung dong chay lai tu dau, popup khong bao gio tat, bam tay cung khong duoc.
 		-- Neu bam ma van con (vd bi ngat luc chet sau Ant Challenge) thi goi thang ham Close cua game.
+		function state.manualAntChoice()
+			local gui=localPlayer.PlayerGui.ScreenGui
+			local popup=gui.RewardsPopUp
+			if popup.Visible then
+				local title=popup.AmuletFrame.Title.Text
+				if string.find(title,"Ant Amulet",1,true) and not cfg.amulet.ant2
+					and (not cfg.amulet.ant or not cfg.amulet.ant3 or not cfg.amulet.ant4) then
+					state.antChoiceUntil=os.clock()+0.75
+					return true
+				end
+				if title~="" then state.antChoiceUntil=nil end
+			end
+			if state.antChoiceUntil then
+				if gui.QuestionBox.Visible and (state.antConfirm or os.clock()<=state.antChoiceUntil) then state.antConfirm=true return true end
+				state.antConfirm=nil
+				if os.clock()<=state.antChoiceUntil then return true end
+				state.antChoiceUntil=nil
+			end
+			return false
+		end
 		local function dismissRewardsPopUp(blockingGui)
+			if state.manualAntChoice() then return end
 			local rewardsPopUp = localPlayer.PlayerGui.ScreenGui.RewardsPopUp
 
 			local function waitClosed(timeout)
@@ -44486,11 +44507,12 @@ do
 
 		handleAmuletPopup = function(blockingGui)
 			local rewardsPopUp = localPlayer.PlayerGui.ScreenGui.RewardsPopUp
+			if state.manualAntChoice() then return end
 			local text = rewardsPopUp.AmuletFrame.Title.Text
 			local amuletKind = cfg.amulet.ant and string.find(text, "Ant Amulet") ~= nil and "ant" or cfg.amulet.kb and string.find(text, "King Beetle Amulet") ~= nil and "kb" or cfg.amulet.rbc and string.find(text, "Cog Amulet") ~= nil and "rbc" or cfg.amulet.sb and string.find(text, "Stick Bug Amulet") ~= nil and "sb" or cfg.amulet.snail and string.find(text, "Shell Amulet") ~= nil and "snail"
 
 			if not amuletKind then
-				-- No auto-amulet setting for this one. Amulets from farming (Ant Challenge, King Beetle, Robo
+				-- No auto-amulet setting for this one. Amulets from farming (King Beetle, Robo
 				-- Bear, Stick Bug, Snail) would otherwise sit on screen and block farming, so keep the old one.
 				-- Star/Moon popups are left alone since those come from the generators.
 				for _, farmAmulet in ipairs({ "Ant Amulet", "King Beetle Amulet", "Cog Amulet", "Stick Bug Amulet", "Shell Amulet" }) do
@@ -45106,6 +45128,7 @@ do
 	end
 
 	closePopups = function()
+		if state.manualAntChoice() then return end
 		local dialog = gameGui.Dialog
 		local beeStats = localPlayer.PlayerGui.ScreenGui.BeeStats
 		local beePopUp = localPlayer.PlayerGui.ScreenGui.BeePopUp
@@ -45138,7 +45161,7 @@ do
 		if questionBox.Visible then
 			local noButton = questionBox.Box.NoButton
 
-			while questionBox.Visible do
+			while questionBox.Visible and not state.manualAntChoice() do
 				input:pressButton(noButton, true, true)
 			end
 		end
@@ -69280,6 +69303,7 @@ do
 
 			local n, O = pcall(function()
 				trips.phase="tasks"
+				if state.manualAntChoice() then return end
 				if state.bluePending and cfg.toys.giftStar and cfg.toys.altgifted then
 					local popup=localPlayer.PlayerGui.ScreenGui.RewardsPopUp
 					if popup.Visible and string.find(popup.AmuletFrame.Title.Text,state.bluePending,1,true) then
@@ -70705,6 +70729,7 @@ which bees and get all 3 targets if
 				antFolder.AddSwitch("Auto Buy Ant Pass", nil, "ant", "antpass")
 				antFolder.AddSwitch("Auto Ant Amulet", nil, "amulet", "ant")
 				antFolder.AddSwitch("Auto Keep Old", nil, "amulet", "ant2")
+				antFolder.AddLabel("Chọn tay: tắt cả hai nút Amulet trên")
 				antFolder.AddAmuletModal("Ant Amulet", "ant")
 				commandoFolder.AddSwitch("Auto Kill Commando Chick", nil, "combat", "killcommando", { Tween = true })
 				commandoFolder.AddDropdown("Kill Method", { "Walk", "Tween" }, nil, nil, "combat", "commandomethod")
