@@ -68409,7 +68409,68 @@ do
 			end
 			return false
 		end
+		local journal="atlas-gifted-batch-"..tostring(localPlayer.UserId)..".json"
+		local loaded,blocked=false,false
+		local function saveLot()
+			local ok=pcall(function()
+				local raw=HttpService:JSONEncode({version=1,id=localPlayer.UserId,
+					lot=g.lot,pending=g.pending,waitIncome=g.waitIncome,
+					unconfirmed=g.unconfirmed,lastRoll=g.lastRoll,discovery=g.discovery,kept=kept})
+				writefile(journal,raw)
+				assert(readfile(journal)==raw)
+			end)
+			if not ok then
+				blocked=true
+				halt("Không lưu được đợt Jelly · Tạm dừng")
+			end
+			return ok
+		end
+		local function loadLot()
+			if blocked then halt("Kiểm tra file tiến độ Jelly · Tạm dừng") return false end
+			if loaded then return true end
+			loaded=true
+			local ok=pcall(function()
+				if not isfile(journal) then return end
+				local s=HttpService:JSONDecode(readfile(journal))
+				assert(s.version==1 and s.id==localPlayer.UserId)
+				local function valid(n) return type(n)=="number" and n>=0 and n%1==0 end
+				local a,p=s.lot,s.pending
+				assert(not (a and p))
+				if a then
+					assert(valid(a.amount) and valid(a.used) and a.used<a.amount and valid(a.reserve))
+				end
+				if p then
+					assert(valid(p.before) and valid(p.amount) and p.amount>0 and p.amount<=1000000)
+					p.at=os.clock()
+				end
+				if s.unconfirmed then assert(a and valid(s.unconfirmed) and type(s.lastRoll)=="table") end
+				if s.discovery then s.discovery.at=os.clock() s.discovery.nextRefresh=nil s.discovery.refreshed=nil end
+				if a and s.kept then
+					for pos,v in pairs(s.kept) do kept[pos]={kind=v.kind} end
+				end
+				g.lot,g.pending,g.waitIncome=a,p,s.waitIncome
+				g.lastRoll,g.unconfirmed,g.discovery=s.lastRoll,s.unconfirmed,s.discovery
+				if a then status("Tiếp tục đợt · Còn "..(a.amount-a.used).."/"..a.amount.." Jelly") end
+			end)
+			if not ok then blocked=true halt("Không đọc được tiến độ Jelly · Tạm dừng") end
+			return ok
+		end
+		local function debit(before,after)
+			local lot=g.lot
+			if not lot then return true end
+			lot.used=lot.used+before-after
+			if lot.used>=lot.amount or after<=lot.reserve then
+				status("Đã dừng đợt · Dùng "..lot.used.."/"..lot.amount.." Jelly")
+				g.lot=nil
+				g.waitIncome=true
+				g.starCheck=0
+				saveLot()
+				return true
+			end
+			return not saveLot()
+		end
 		local function run(expected)
+			if not loadLot() then return end
 			local w=g.discovery
 			if w and os.clock()-w.at>=2 and os.clock()>=(w.nextRefresh or 0) then
 				w.nextRefresh=os.clock()+3
@@ -68424,16 +68485,18 @@ do
 					halt("Đang chờ đồng bộ Jelly · Không roll lại")
 					return
 				end
+				local before=g.unconfirmed
 				g.unconfirmed=nil
-				if remaining==0 then g.funded=nil end
+				if debit(before,remaining) then return true end
 			end
 			if g.pending then
 				pcall(gameApi.CacheUpdate, gameApi)
 				local data = gameApi:Cache()
 				local current = data and data.Eggs and tonumber(data.Eggs.RoyalJelly)
-				if current and current >= g.pending.amount then
-					g.funded=g.pending.tier
+				if current and current >= g.pending.before+g.pending.amount then
+					g.lot={amount=g.pending.amount,used=0,reserve=g.pending.before}
 					g.pending=nil
+					if not saveLot() then return end
 				elseif os.clock() - g.pending.at > 20 then
 					halt("Chờ xác nhận mua Jelly · Không mua lặp")
 					return
@@ -68445,7 +68508,25 @@ do
 			end
 			local p = plan()
 			if not p or (expected and p.stock~=expected) then return end
-			local buying = p.stock == 0
+			if state.bluePending and cfg.toys.giftStar then return end
+			local buying = not g.lot
+			if buying then
+				if expected then return end
+				if g.waitIncome and localPlayer.CoreStats.Honey.Value<p.limit then
+					g.waitIncome=nil
+					if not saveLot() then return end
+				end
+				if g.waitIncome then
+					status("Đã xong đợt Jelly · Chờ Honey xuống dưới mốc rồi tích lại")
+					return
+				end
+			elseif p.stock<=g.lot.reserve then
+				g.lot=nil
+				g.waitIncome=true
+				saveLot()
+				status("Dừng đợt · Đã chạm số Jelly có sẵn")
+				return
+			end
 			local pos, label
 			if buying then
 				if localPlayer.CoreStats.Honey.Value < p.limit then
@@ -68472,15 +68553,14 @@ do
 				local cost, pkg = price(fresh.data,amount)
 				if not cost or cost > p.limit or cost < unit*amount then status("Giá lô Jelly chưa xác nhận") return end
 				if localPlayer.CoreStats.Honey.Value < p.limit or not cfg.toys.altgifted or state.stop then return end
-				g.pending = {tier=fresh.tier,amount=amount,at=os.clock()}
+				g.pending = {before=fresh.stock,tier=fresh.tier,amount=amount,at=os.clock()}
+				if not saveLot() then return end
 				local result = gameApi:Event("ItemPackageEvent","Purchase",pkg)
-				if result == false then g.pending=nil halt("Shop từ chối mua Jelly") return end
+				if result == false then g.pending=nil saveLot() halt("Shop từ chối mua Jelly") return end
 				inventory.time["Royal Jelly"] = nil
 				status("Chờ xác nhận " .. amount .. " Royal Jelly")
 				return true
 			end
-			if g.funded then g.funded=fresh.tier end
-			if localPlayer.CoreStats.Honey.Value>=fresh.limit then g.funded=fresh.tier end
 			if not (fresh.data.Settings and fresh.data.Settings.RollToGifted) then
 				status("Đang bật Require Gifted")
 				g.restoreGifted=true
@@ -68497,9 +68577,10 @@ do
 				fresh=check
 			end
 			local b = fresh.pick
-			if not cfg.toys.altgifted or state.stop then return end
+			if not g.lot or fresh.stock<=g.lot.reserve or not cfg.toys.altgifted or state.stop then return end
 			g.lastRoll={kind=b.kind,gifted=b.gifted,seen=fresh.seen,x=b.x,y=b.y,pos=b.pos,before=fresh.counts}
 			g.unconfirmed=fresh.stock
+			if not saveLot() then return end
 			local left, success, hive, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
 			if not success or type(hive) ~= "table" or type(left) ~= "number" or left < 0 or left % 1 ~= 0 or left >= fresh.stock then
 				halt("Chưa xác nhận số Jelly đã dùng · Kiểm tra tổ và kho")
@@ -68510,19 +68591,21 @@ do
 				return true
 			end
 			g.unconfirmed=nil
-			if left==0 then g.funded=nil end
+			local finished=debit(fresh.stock,left)
 			gameApi:CacheSet({"Eggs","RoyalJelly"},left)
 			gameApi:CacheSet("Honeycomb",hive)
 			if discovered then gameApi:CacheSet("DiscoveredBees",discovered) end
 			if uses then gameApi:CacheSet({"Totals","EggUses"},uses) end
 			inventory.time["Royal Jelly"] = nil
 			gameApi.hiveAt = nil
-			status(p.prefix .. " · Ô " .. b.pos .. " · Đã dùng " .. (fresh.stock-left) .. " · Còn " .. left .. " Jelly")
+			if finished then return true end
+			status(p.prefix .. " · Ô " .. b.pos .. " · Đợt này "..g.lot.used.."/"..g.lot.amount.." Jelly")
 			return true,left
 		end
 		function g.checkStar()
 			if not cfg.toys.altgifted or not cfg.toys.giftStar or not cfg.autofarm.enabled or state.stop or state.fasttween
 				or g.unconfirmed or g.busy or g.pending or os.clock()<(g.starCheck or 0) then return end
+			if not loadLot() or g.pending or g.unconfirmed then return end
 			g.starCheck=os.clock()+4
 			for _,name in ipairs({"Star Amulet","Moon Amulet","Royal Jelly","Gifted Basic","Mutations"}) do
 				if threads:Get("Auto "..name) then return end
@@ -71560,10 +71643,10 @@ which bees and get all 3 targets if
 				local giftedFolder = controls.alt.AddFolder("Auto Gifted", true)
 				local gift = toyUse.altGifted
 				gift.switch = giftedFolder.AddSwitch("Tự tìm Gifted còn thiếu", function(on)
-					gift.nextCheck = 0 if not on then gift.funded=nil end
+					gift.nextCheck = 0
 					if gift.label then gift.label.Text = on and "Chờ Autofarm và dữ liệu tổ" or "Đã tắt" end
 				end, "toys", "altgifted", {
-					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Sẽ tạm bật Require Gifted mỗi khi roll, giữ các tùy chọn khác. Một lượt có thể dùng hết Jelly trong kho. Không tìm Mythic.",
+					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Sẽ tạm bật Require Gifted mỗi khi roll, giữ các tùy chọn khác. Chỉ roll theo lô đã mua. Lượt cuối có thể vượt số lượng vì Require Gifted. Không tìm Mythic.",
 				})
 				giftedFolder.AddSwitch("Tự nâng Star Amulet",nil,"toys","giftStar")
 				giftedFolder.AddSlider("Quay thêm tìm Blue Pollen",nil,0,5,"toys","blueExtra")
