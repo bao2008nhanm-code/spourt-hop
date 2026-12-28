@@ -68256,6 +68256,25 @@ do
 			g.nextCheck=os.clock()+10
 			status(s)
 		end
+		local kept = {}
+		local function verifyRoll(hive,left)
+			local r=g.lastRoll
+			if not r then return true end
+			local col=hive and hive["x"..r.x]
+			local bee=col and col["y"..r.y]
+			if not bee or type(bee.Type)~="string" or type(bee.Traits)~="table" then return false end
+			local kind=bee.Type:gsub(" ?Bee$","")
+			if kind=="" or kind=="Empty" then return false end
+			local gift=bee.Gifted==true
+			for _,v in pairs(bee.Traits) do if v=="Gifted" then gift=true end end
+			if not gift and left>0 then return false end
+			if gift and not r.before[kind] then
+				kept[r.pos]=kind
+				g.starCheck=0
+			end
+			g.lastRoll=nil
+			return true
+		end
 		local function plan()
 			if not cfg.toys.altgifted or state.stop or state.fasttween or not cfg.autofarm.enabled then return end
 			for _, name in ipairs({"Royal Jelly","Gifted Basic","Mutations","Moon Amulet","Star Amulet"}) do
@@ -68281,8 +68300,9 @@ do
 			seen = ok and tonumber(seen)
 			if not seen or not tonumber(req.Value) or req.Value <= 0 then status("Chưa xác nhận số loại Gifted") return end
 			local prefix = name .. " · " .. seen .. "/" .. req.Value .. " Gifted"
-			if seen >= req.Value and (tonumber(d.Eggs.RoyalJelly) or 0)<=0 then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
+			if seen >= req.Value and (cfg.toys.giftStar or (tonumber(d.Eggs.RoyalJelly) or 0)<=0) then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
 			local counts, regular, list = {}, {}, {}
+			local verified={}
 			local cells = state.hive and state.hive:FindFirstChild("Cells")
 			if not cells then status("Chờ nhận tổ") return end
 			for col, column in pairs(d.Honeycomb) do
@@ -68303,11 +68323,15 @@ do
 						if gifted ~= (cell:FindFirstChild("GiftedCell") ~= nil) then status("Chờ đồng bộ Gifted") return end
 						local group = gifted and counts or regular
 						group[kind] = (group[kind] or 0) + 1
-						if (allowed[kind] or (not gifted and kind == "Basic")) and not protected and not cell:FindFirstChild("MutationCell") then
+						if kept[pos]==kind and gifted then verified[pos]=true end
+						if not kept[pos] and (allowed[kind] or (not gifted and kind == "Basic")) and not protected and not cell:FindFirstChild("MutationCell") then
 							table.insert(list,{x=x,y=y,pos=pos,kind=kind,gifted=gifted})
 						end
 					end
 				end
+			end
+			for pos in pairs(kept) do
+				if not verified[pos] then status("Chờ đồng bộ Gifted đã giữ · Ô "..pos) return end
 			end
 			local missing = 0
 			for kind in pairs(allowed) do if not counts[kind] then missing = missing + 1 end end
@@ -68324,7 +68348,7 @@ do
 			if not pick then status(prefix .. " · Chờ ong trùng phù hợp") return end
 			local stock = tonumber(d.Eggs.RoyalJelly or 0)
 			if not stock or stock < 0 then return end
-			return {pick=pick,stock=stock,data=d,tier=tier,limit=budgets[tier],prefix=prefix}
+			return {counts=counts,pick=pick,stock=stock,data=d,tier=tier,limit=budgets[tier],prefix=prefix}
 		end
 		local function shopPosition()
 			local shops = workspace:FindFirstChild("Shops")
@@ -68365,7 +68389,7 @@ do
 				pcall(gameApi.CacheUpdate,gameApi)
 				local updated=gameApi:Cache()
 				local remaining=updated and updated.Eggs and tonumber(updated.Eggs.RoyalJelly)
-				if not remaining or remaining<0 or remaining>=g.unconfirmed or not updated.Honeycomb then
+				if not remaining or remaining<0 or remaining>=g.unconfirmed or not updated.Honeycomb or not verifyRoll(updated.Honeycomb,remaining) then
 					halt("Đang chờ đồng bộ Jelly · Không roll lại")
 					return
 				end
@@ -68443,10 +68467,15 @@ do
 			end
 			local b = fresh.pick
 			if not cfg.toys.altgifted or state.stop then return end
+			g.lastRoll={x=b.x,y=b.y,pos=b.pos,before=fresh.counts}
 			g.unconfirmed=fresh.stock
 			local left, success, hive, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
 			if not success or type(hive) ~= "table" or type(left) ~= "number" or left < 0 or left % 1 ~= 0 or left >= fresh.stock then
 				halt("Chưa xác nhận số Jelly đã dùng · Kiểm tra tổ và kho")
+				return true
+			end
+			if not verifyRoll(hive,left) then
+				halt("Chờ xác nhận Gifted · Ô "..b.pos)
 				return true
 			end
 			g.unconfirmed=nil
