@@ -68590,11 +68590,20 @@ do
 			if buying then
 				local unit = price(fresh.data,1)
 				if not unit then status("Chưa đọc được giá Jelly bằng Honey") return end
-				local amount = math.floor(p.limit/unit)
-				if amount < 1 then return end
-				local cost, pkg = price(fresh.data,amount)
-				if not cost or cost > p.limit or cost < unit*amount then status("Giá lô Jelly chưa xác nhận") return end
-				if localPlayer.CoreStats.Honey.Value < p.limit or not cfg.toys.altgifted or state.stop then return end
+				local generator=workspace.Toys:FindFirstChild(names[fresh.tier].." Star Amulet Generator")
+				local fee=generator and generator:FindFirstChild("CostAmount")
+				local reserve=fee and tonumber(fee.Value)
+				if not reserve or not (reserve>0 and reserve<fresh.limit) then
+					status("Chờ giá "..names[fresh.tier].." Star Amulet · Chưa mua Jelly")
+					return
+				end
+				local budget=fresh.limit-reserve
+				local amount=math.floor(budget/unit)
+				if amount<1 then status("Đang giữ Honey mua Star Amulet") return end
+				local cost,pkg=price(fresh.data,amount)
+				if not cost or not (cost<=budget and cost>=unit*amount) then status("Giá lô Jelly chưa xác nhận") return end
+				local honey=localPlayer.CoreStats.Honey.Value
+				if honey<fresh.limit or honey-cost<reserve or tonumber(fee.Value)~=reserve or not cfg.toys.altgifted or state.stop then return end
 				g.pending = {before=fresh.stock,tier=fresh.tier,amount=amount,at=os.clock()}
 				if not saveLot() then return end
 				local result = gameApi:Event("ItemPackageEvent","Purchase",pkg)
