@@ -56377,8 +56377,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
 				local floorGoal,clearSince
-				local floorDeadline,nextPoint,nextDig,side=0,0,0,1
+				local nextPoint,nextDig=0,0
 				local function cancelAntMotion()
+					if floorGoal and antRoot.Parent then antHumanoid:MoveTo(antRoot.Position) end
 					floorGoal,clearSince=nil,nil
 					if guard then guard:Disconnect() guard = nil end
 					if motion then motion:Cancel() motion = nil end
@@ -56520,6 +56521,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					end
 					if not loot then return false end
+					if floorGoal then antHumanoid:MoveTo(p) end
 					platform.CanCollide = false
 					local target = Vector3.new(loot.Position.X,loot.Position.Y+1,loot.Position.Z)
 					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
@@ -56534,7 +56536,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local target=floorGoal or home
 					if warnings[1]>now or warnings[2]>now or warnings[3]>now
 						or not safePath(p,target) or not safePath(target,home)
-						or (floorGoal and now>=floorDeadline) then
+						or not safePath(p,home) then
+						if floorGoal then antHumanoid:MoveTo(p) end
 						if floorGoal and motion then motion:Cancel() motion=nil end
 						floorGoal,clearSince=nil,nil
 						return false
@@ -56543,28 +56546,38 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						if not onTop or (motion and motion.PlaybackState==Enum.PlaybackState.Playing) then clearSince=nil return false end
 						clearSince=clearSince or now
 						if now-clearSince<0.65 then return false end
-						floorDeadline=now+4
+						nextPoint=0
 						floorGoal=home
 						platform.CanCollide=false
+					motion=TweenService:Create(antRoot,TweenInfo.new((home-p).Magnitude/95,Enum.EasingStyle.Linear),
+							{CFrame=CFrame.new(home)*antRoot.CFrame.Rotation})
+						motion:Play()
+						return true
 					elseif motion and motion.PlaybackState==Enum.PlaybackState.Playing then
 						return true
-					elseif now<nextPoint then
-						return true
-					else
-						side=-side
-						local offset=math.min(12,field.Size.X/4)
-						local candidate=Vector3.new(home.X+side*offset,home.Y,home.Z)
-						if safePath(p,candidate) and safePath(candidate,home) then floorGoal=candidate
-						else floorGoal=home end
 					end
-					nextPoint=now+0.85
-					local distance=(floorGoal-p).Magnitude
-					if distance>1 then
-						local speed=math.abs(p.Y-home.Y)>5 and 95 or 26
-						motion=TweenService:Create(antRoot,TweenInfo.new(distance/speed,Enum.EasingStyle.Linear),
-							{CFrame=CFrame.new(floorGoal)*antRoot.CFrame.Rotation})
-						motion:Play()
+					if math.abs(p.Y-home.Y)>5 then
+						antHumanoid:MoveTo(p)
+						floorGoal,clearSince=nil,nil
+						return false
 					end
+					if now<nextPoint then return true end
+					nextPoint=now+0.25
+					for attempt=1,10 do
+						local pt=randomFieldPosition({})
+						local candidate=Vector3.new(pt.X,home.Y,pt.Z)
+						local distance=(candidate-p).Magnitude
+						if distance>5 and math.abs(pt.X-center.X)<=field.Size.X/2-3
+							and math.abs(pt.Z-center.Z)<=field.Size.Z/2-3
+							and safePath(p,candidate) and safePath(candidate,home) then
+							floorGoal=candidate
+							nextPoint=now+math.clamp(distance/math.max(1,antHumanoid.WalkSpeed),0.4,2)
+							antHumanoid:MoveTo(candidate)
+							return true
+						end
+					end
+					floorGoal=p
+					antHumanoid:MoveTo(p)
 					return true
 				end
 
@@ -56596,7 +56609,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
 						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-lanes[lane]) <= 2
 					if lootAntTokens(p,onTop or floorGoal~=nil) then
-						floorGoal,clearSince=nil,nil
+						if floorGoal then
+							floorGoal=Vector3.new(center.X,center.Y-height,lanes[lane])
+							nextPoint=0
+						end
+						clearSince=nil
 						return
 					end
 					if farmSafeFloor(p,onTop) then return end
