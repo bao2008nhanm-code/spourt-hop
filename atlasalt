@@ -44455,8 +44455,10 @@ do
 			local popup=gui.RewardsPopUp
 			if popup.Visible then
 				local title=popup.AmuletFrame.Title.Text
-				if string.find(title,"Ant Amulet",1,true) and not cfg.amulet.ant2
-					and (not cfg.amulet.ant or not cfg.amulet.ant3 or not cfg.amulet.ant4) then
+				local manualKing = string.find(title,"King Beetle Amulet",1,true)
+					and not cfg.amulet.kb and not cfg.amulet.kb2
+				if manualKing or (string.find(title,"Ant Amulet",1,true) and not cfg.amulet.ant2
+					and (not cfg.amulet.ant or not cfg.amulet.ant3 or not cfg.amulet.ant4)) then
 					state.antChoiceUntil=os.clock()+0.75
 					return true
 				end
