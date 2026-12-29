@@ -777,7 +777,7 @@ local cfg = {
 		altglue = false,
 		altvic = false,
 		altstingertarget = 200,
-		hiveBuild=true, keepMusic=4, keepBaby=4, keepCarpenter=2, keepBubble=2,
+		comboAuto=false, comboWatch=false, hiveBuild=true, keepMusic=4, keepBaby=4, keepCarpenter=2, keepBubble=2,
 		progalt = false,
 		blenderalt = false,
 		autoblender = false,
@@ -1481,7 +1481,7 @@ end
 	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
 	do
 		local configStore = { customKeys = { toys = {} } }
-		for _, key in ipairs({ "hiveBuild","keepMusic","keepBaby","keepCarpenter","keepBubble","autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "stopPolar200", "stopPandaStar", "stopBrownDiamond", "stopBlackDiamond", "althq", "altgifted", "altglue", "altvic", "altstingertarget" }) do
+		for _, key in ipairs({ "comboAuto","comboWatch","hiveBuild","keepMusic","keepBaby","keepCarpenter","keepBubble","autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "stopPolar200", "stopPandaStar", "stopBrownDiamond", "stopBlackDiamond", "althq", "altgifted", "altglue", "altvic", "altstingertarget" }) do
 			configStore.customKeys.toys[key] = cfg.toys[key]
 		end
 
@@ -7294,7 +7294,8 @@ do
 	    return true
 	   end
 	  end
-	  return false
+			if cfg.toys.comboAuto and toyUse.comboJob and toyUse.comboJob.step() then return true end
+				  return false
 	 end
 	 function r.alive(t)
 	  return t and coroutine.status(t)~="dead"
@@ -68589,6 +68590,289 @@ do
 				end
 				return s
 			end
+			local combos={
+			 {"True Blue","Frosty Bucko Bubble Diamond Cool Ninja"},
+			 {"Knock On Wood","Basic Commander Carpenter"},
+			 {"Peekaboo","Shocked Baby Looker"},
+			 {"Goo Unit","Honey Brave Gummy"},
+			 {"Furry Friends","Tabby Bear Puppy"},
+			 {"Natural Disaster","Windy Demon Demo"},
+			 {"Super Rangers","Crimson Photon Cobalt",true},
+			}
+			function h.comboUI(tab)
+			 local f=tab.AddFolder("Hive Combo",true)
+			 f.AddSwitch("Theo dõi tổ",nil,"toys","comboWatch")
+				f.AddLabel("Cột,hàng · ★ Gifted · Giữ 500 vé")
+				f.AddSwitch("Tự mua và đổi ô",nil,"toys","comboAuto")
+				 h.autoStatus=f.AddLabel("Cần Theo dõi tổ + Autofarm")
+				 h.budget=f.AddLabel("Dự trữ 500 Ticket")
+				h.nextCombo=f.AddLabel("Chờ quét")
+				h.swapStep=f.AddLabel("Chưa có bước đổi")
+			 for _,r in ipairs(combos) do
+			  f.AddLabel(r[1])
+			  r.status=f.AddLabel("Chờ quét")
+			  r.rows={}
+			  for k in r[2]:gmatch("%S+") do r.rows[k]=f.AddLabel(k) end
+			 end
+			end
+			local shapes={
+			 {{0,0},{1,-1},{2,0},{0,-2},{1,-3},{2,-2}},
+			 {{1,3},{1,1},{0,0}},
+			 {{0,0},{1,-1},{2,-2}},
+			 {{0,0},{1,1},{2,2}},
+			 {{0,0},{1,-1},{2,0}},
+			 {{1,3},{1,1},{0,0}},
+			 {{0,0},{1,-1},{2,0}}
+			}
+			local function gridOf(s)
+			 local function point(pos)
+			  local c=state.hive.Cells:FindFirstChild("C"..pos)
+			  if c:IsA("BasePart") then return c.Position end
+			  if c:IsA("Model") then return c:GetPivot().Position end
+			  return c.Faceplate.Position
+			 end
+			 local a=point("1,1")
+			 local dy=math.abs(point("1,2").Y-a.Y)/2
+			 local side=(a-localPlayer.SpawnPos.Value.Position):Cross(Vector3.yAxis)
+			 local skew=side.Unit:Dot((point("2,1")-a).Unit)
+			 if not (dy>0 and math.abs(skew)>0.5) then return end
+			 local g={}
+			 for p,b in pairs(s.slots) do
+			  local y=(point(p).Y-a.Y)/dy
+			  if math.abs(y-math.round(y))>0.12 then return end
+			  g[p]={x=skew>0 and b.x or 6-b.x,y=math.round(y)}
+			 end
+			 return g
+			end
+			function h.plan(s,g)
+			 local index,used,at,order,steps={}, {}, {}, {}, {}
+			 for p,v in pairs(g) do
+			  local id=v.x..":"..v.y
+			  if index[id] then return end
+			  index[id]=p
+			  at[p]=s.slots[p]
+			  table.insert(order,p)
+			 end
+			 table.sort(order)
+			 local function fit(i,p,strict)
+			  local r,targets,sim,moves=combos[i],{}, {}, {}
+			  for q,b in pairs(at) do sim[q]=b end
+			  local j=0
+			  for k in r[2]:gmatch("%S+") do
+			   j=j+1
+			   local d=shapes[i][j]
+			   local t=index[(g[p].x+d[1])..":"..(g[p].y+d[2])]
+			   if not t or used[t] then return end
+			   targets[j]=t
+			   local function valid(b)
+			    return b.k==k and (b.gift or not (r[3] or (not strict and s.gift[k])))
+			   end
+			   if not valid(sim[t]) then
+			    if strict then return end
+			    local src
+			    for _,q in ipairs(order) do
+			     if not used[q] and valid(sim[q]) then src=q break end
+			    end
+			    if not src then return end
+			    sim[t],sim[src]=sim[src],sim[t]
+			    table.insert(moves,src.." ↔ "..t)
+			   end
+			  end
+			  return {targets=targets,sim=sim,moves=moves}
+			 end
+			 local fixed={}
+			 for i in ipairs(combos) do
+			  for _,p in ipairs(order) do
+			   local f=fit(i,p,true)
+			   if f then
+			    fixed[i]=p
+			    for _,t in ipairs(f.targets) do used[t]=i end
+			    break
+			   end
+			  end
+			 end
+			 for i,r in ipairs(combos) do
+			  local best
+			  if fixed[i] then
+			   for t,n in pairs(used) do if n==i then used[t]=nil end end
+			  end
+			  for _,p in ipairs(order) do
+			   if not fixed[i] or fixed[i]==p then
+			    local f=fit(i,p,false)
+			    if f and (not best or #f.moves<#best.moves) then best=f end
+			   end
+			  end
+			  if best then
+			   at=best.sim
+			   for _,t in ipairs(best.targets) do used[t]=i end
+			   for _,m in ipairs(best.moves) do table.insert(steps,{r[1],m}) end
+			   r.status.Text=#best.moves==0 and (fixed[i] and "Đúng sơ đồ" or "Khớp sau bước trước") or ("Kế hoạch · "..#best.moves.." lần đổi")
+			  end
+			 end
+			 return steps
+			end
+
+			local job={nextCheck=0,seen={}}
+			toyUse.comboJob=job
+			local item="Slot-Swapper"
+			local function note(t)
+			 if h.autoStatus then h.autoStatus.Text=t end
+			end
+			local function enabled()
+			 return cfg.toys.comboAuto and cfg.toys.comboWatch and cfg.autofarm.enabled and not state.stop and not state.fasttween
+			end
+			local function stock(s)
+			 local e=s.data.Eggs
+			 if e[item]~=nil and e.SlotSwapper~=nil and e[item]~=e.SlotSwapper then return end
+			 local n=tonumber(e[item] or e.SlotSwapper or 0)
+			 if n and n>=0 and n%1==0 then return n end
+			end
+			local function quote(s)
+			 local pkg={Type=item,Amount=1,Category="Eggs"}
+			 local ok,c=pcall(secureCall,gameApi.ItemPackages.GetCost,pkg,s.data)
+			 if not ok or type(c)~="table" then return end
+			 if c[1] then
+			  for k in pairs(c) do if k~=1 then return end end
+			  c=c[1]
+			 end
+			 if type(c)~="table" or not (c.Type=="Ticket" and c.Category=="Eggs" or c.Category=="Ticket") then return end
+			 local price=tonumber(c.Amount)
+			 local cash=tonumber(s.data.Eggs.Ticket)
+			 if price and price>=5 and price<=100 and price%5==0 and cash and cash%1==0 and cash-price>=500 then return price,pkg end
+			end
+			local function shop()
+			 local shops=workspace:FindFirstChild("Shops")
+			 if not shops then return end
+			 for _,v in ipairs(shops:GetChildren()) do
+			  local items=v:FindFirstChild("Items")
+			  if items and (items:FindFirstChild(item) or items:FindFirstChild("Hive Slot")) then
+			   local pad=v:FindFirstChild("Platform",true) or v:FindFirstChild("Pad",true) or v:FindFirstChildWhichIsA("BasePart",true)
+			   if pad then return pad.Position,v.Name end
+			  end
+			 end
+			end
+			local function identity(b)
+			 return b and b.k..(b.gift and "*" or "-")
+			end
+			local function fingerprint(s)
+			 local a={}
+			 for p,b in pairs(s.slots) do table.insert(a,p..identity(b)) end
+			 table.sort(a)
+			 return table.concat(a,";")
+			end
+			local function run()
+			 if not enabled() then return end
+			 local s=snapshot()
+			 if not s or s.total==0 then note("Chờ tổ") return end
+			 local n=stock(s)
+			 if not n then note("Kiểm tra kho Slot-Swapper") return end
+			 local w=job.waiting
+			 if w then
+			  local done
+			  if w.price then
+			   done=n==w.n+1 and tonumber(s.data.Eggs.Ticket)==w.cash-w.price
+			  else
+			   done=n==w.n-1 and identity(s.slots[w.a])==w.beeB and identity(s.slots[w.b])==w.beeA
+			  end
+			  if not done then note("Chưa xác nhận · Không gửi lại") return end
+			  job.waiting=nil
+			  note("Đã xác nhận · Quét lại tổ")
+			  return
+			 end
+			 local g=gridOf(s)
+			 if not g then note("Chờ hướng tổ") return end
+			 local plan=h.plan(s,g)
+			 if not plan or not plan[1] then note("Không cần đổi thêm") return end
+			 local a,b=plan[1][2]:match("^(%d+,%d+) ↔ (%d+,%d+)$")
+			 if not a or not s.slots[a] or not s.slots[b] or identity(s.slots[a])==identity(s.slots[b]) then note("Kiểm tra tọa độ") return end
+			 local sig=fingerprint(s)
+			 if job.seen[sig] then note("Dừng · Tránh lặp sơ đồ") return end
+			 local price,pos,label
+			 if n==0 then
+			  price=quote(s)
+			  if not price then note("Chờ giá hợp lệ và dư 500 vé") return end
+			  pos,label=shop()
+			 else
+			  pos,label=localPlayer.SpawnPos.Value.Position,"Hive"
+			 end
+			 if not pos then note("Chưa tìm thấy shop") return end
+			 if distanceTo(pos,true)>9 then goTo(pos,label) task.wait(0.4) end
+			 if not enabled() or distanceTo(pos,true)>9 then return end
+			 local fresh=snapshot()
+			 if not fresh or fingerprint(fresh)~=sig or stock(fresh)~=n then return end
+			 local one,two=fresh.slots[a],fresh.slots[b]
+			 local key=price and "ItemPackageEvent" or "SwapHiveSlots"
+			 local remote=gameApi.Events:FindFirstChild(key)
+			 if not remote or not remote:IsA("RemoteFunction") then note("Không thấy "..key) return end
+			 local pkg
+			 if price then
+			  local check
+			  check,pkg=quote(fresh)
+			  if check~=price then return end
+			 end
+			 if not enabled() then return end
+			 job.waiting={price=price,cash=tonumber(fresh.data.Eggs.Ticket),n=n,a=a,b=b,beeA=identity(one),beeB=identity(two)}
+			 if not price then job.seen[sig]=true end
+			 note(price and ("Mua 1 · "..price.." vé") or ("Đổi "..a.." ↔ "..b))
+			 task.spawn(function()
+			  local ok,result=pcall(function()
+			   if price then return remote:InvokeServer("Purchase",pkg) end
+			   return remote:InvokeServer(one.x,one.y,two.x,two.y)
+			  end)
+			  if not ok or result==false then note("Chưa thành công · Đã dừng") end
+			 end)
+			 return true
+			end
+			function job.step()
+			 if job.busy or os.clock()<job.nextCheck then return end
+			 job.busy=true
+			 local ok,v=pcall(run)
+			 job.busy=false
+			 job.nextCheck=os.clock()+3
+			 if not ok then note("Lỗi dữ liệu Hive Combo") warn("[Hive Combo]",v) return end
+			 return v
+			end
+
+			function h.scanCombo()
+			 if not combos[1].status then return end
+				if not cfg.toys.comboAuto then note("Tự đổi đã tắt") elseif not enabled() then note("Cần Theo dõi tổ + Autofarm") end
+				if not cfg.toys.comboWatch and not h.watching then return end
+			 h.watching=cfg.toys.comboWatch
+				h.nextCombo.Text=h.watching and "Chờ dữ liệu tổ" or "Đã tắt"
+				h.swapStep.Text="Chưa có bước đổi"
+				h.budget.Text="Dự trữ 500 Ticket"
+				local s=h.watching and snapshot()
+			 local best={}
+			 if s then
+			  for _,b in pairs(s.slots) do
+			   local a=best[b.k]
+			   if not a or (b.gift and not a.gift) or (a.gift==b.gift and b.pos<a.pos) then best[b.k]=b end
+			  end
+			 end
+			 for _,r in ipairs(combos) do
+			  local missing=0
+			  for k,label in pairs(r.rows) do
+			   local b=best[k]
+			   if b and (not r[3] or b.gift) then
+			    label.Text=k.." · "..b.pos..(b.gift and " ★" or "")
+			   else
+			    missing=missing+1
+			    label.Text=k..(s and (r[3] and " · Chờ Gifted" or " · Chờ ong") or "")
+			   end
+			  end
+			  r.status.Text=not h.watching and "Đã tắt" or not s and "Chờ dữ liệu tổ" or missing>0 and ("Thiếu "..missing.." loại") or "Đủ ong · Kiểm tra sơ đồ"
+			 end
+			if s then
+			  local tickets=tonumber(s.data.Eggs.Ticket)
+			  if tickets then h.budget.Text="Giữ 500 · Dư "..math.max(0,tickets-500).." Ticket" end
+			  local ok,grid=pcall(gridOf,s)
+			  if not ok or not grid then h.nextCombo.Text="Chưa đọc được hướng tổ" return end
+			  local steps=h.plan(s,grid)
+			  if not steps then h.nextCombo.Text="Tọa độ trùng" return end
+			  h.nextCombo.Text=steps[1] and (steps[1][1].." · Còn "..#steps.." bước") or "Chưa có bước phù hợp"
+			  if steps[1] then h.swapStep.Text=steps[1][2] end
+			 end
+			end
 			local function eligible(s,b)
 				local k=b.k
 				if b.lock or not (allowed[k] or k=="Basic") or s.n[k]<=math.max(1,h.minimum(k)) then return false end
@@ -69960,6 +70244,7 @@ do
 
 	threads:Add("Stats", function()
 		while task.wait(1) do
+			if toyUse.builder then pcall(toyUse.builder.scanCombo) end
 			if state and state.trips then pcall(state.trips.checkFields) end
 			if cfg.toys.altvic then pcall(toyUse.altVic.ready) end
 			local n = os.clock() - state.start
@@ -72021,6 +72306,7 @@ which bees and get all 3 targets if
 
 			do
 				do
+					toyUse.builder.comboUI(controls.alt)
 					local builder=controls.alt.AddFolder("Hive Builder",true)
 					builder.AddSwitch("Duy trì đội hình",nil,"toys","hiveBuild")
 					builder.AddLabel("35 ong · Silver trở lên · 2B Honey")
