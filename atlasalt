@@ -777,6 +777,7 @@ local cfg = {
 		altglue = false,
 		altvic = false,
 		altstingertarget = 200,
+		hiveBuild=true, keepMusic=4, keepBaby=4, keepCarpenter=2, keepBubble=2,
 		progalt = false,
 		blenderalt = false,
 		autoblender = false,
@@ -1375,6 +1376,10 @@ gameApi.CacheSet = function(api, ...)
 end
 
 gameApi.Event = function(api, eventName, ...)
+	if eventName=="ConstructHiveCellFromEgg" and cfg.toys.hiveBuild and toyUse.builder then
+		local x,y,item=...
+		if (item=="RoyalJelly" or item=="Basic") and not toyUse.builder.canUse(x,y) then return nil,false end
+	end
 	local remote = api.Events[eventName]
 	if not remote:IsA("RemoteEvent") then
 		return remote:InvokeServer(...)
@@ -1476,7 +1481,7 @@ end
 	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
 	do
 		local configStore = { customKeys = { toys = {} } }
-		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "stopPolar200", "stopPandaStar", "stopBrownDiamond", "stopBlackDiamond", "althq", "altgifted", "altglue", "altvic", "altstingertarget" }) do
+		for _, key in ipairs({ "hiveBuild","keepMusic","keepBaby","keepCarpenter","keepBubble","autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "stopPolar200", "stopPandaStar", "stopBrownDiamond", "stopBlackDiamond", "althq", "altgifted", "altglue", "altvic", "altstingertarget" }) do
 			configStore.customKeys.toys[key] = cfg.toys[key]
 		end
 
@@ -7261,11 +7266,12 @@ do
 	  r.hold,r.owner,r.phase,r.history,r.failures,r.backoff=nil,nil,nil,{},{},nil
 	 end
 	 function r.hiveJobs()
-	  local jobs={toyUse.altGifted,toyUse.altHQ,toyUse.hiveLevel}
+			local jobs={toyUse.altGifted,toyUse.altHQ,toyUse.hiveLevel,toyUse.builder}
 	  local function enabled(i)
 	   if i==1 then return cfg.toys.altgifted end
 	   if i==2 then return cfg.toys.althq end
-	   return cfg.hive.autolevel
+				if i==4 then return cfg.toys.hiveBuild end
+				return cfg.hive.autolevel
 	  end
 	  local now=os.clock()
 	  local batch=r.batch
@@ -7277,11 +7283,11 @@ do
 	    if job.step() or job.purchase or job.pending then return true end
 	   end
 	   r.batch=nil
-	   r.cursor=i%3+1
+				r.cursor=i%4+1
 	   return false
 	  end
-	  for offset=0,2 do
-	   local i=((r.cursor or 1)-1+offset)%3+1
+			for offset=0,3 do
+				local i=((r.cursor or 1)-1+offset)%4+1
 	   local job=jobs[i]
 	   if enabled(i) and job.step() then
 	    r.batch={index=i,character=localPlayer.Character,deadline=os.clock()+(i==3 and 45 or 18)}
@@ -44569,6 +44575,7 @@ do
 
 			while not (not RunService.Heartbeat:Wait() or finished) do
 				local ok, result = pcall(function()
+					if state.manualAntChoice() then return end
 					if not cfg.amulet.star3 or not cfg.amulet.star4 then
 						ui.Notify("Auto Star Amulet", "No amulet config set")
 						controls["Auto Star Amulet"].Set(false)
@@ -44691,6 +44698,7 @@ do
 		-- Supreme: you pick the passive(s) you want. It keeps rolling while you have the honey, keeps only an
 		-- amulet with one of those passives, and when honey runs out it returns so normal farming continues.
 		progStarAmulet = function(playerData, autoBlue)
+			if state.manualAntChoice() then return end
 			if (not autoBlue and not cfg.toys.progamulet) or not playerData then
 				return
 			end
@@ -45046,6 +45054,7 @@ do
 
 			while not (not RunService.Heartbeat:Wait() or finished) do
 				local ok, result = pcall(function()
+					if state.manualAntChoice() then return end
 					if not cfg.amulet.moon4 then
 						ui.Notify("Auto Moon Amulet", "No amulet config set")
 						controls["Auto Moon Amulet"].Set(false)
@@ -56295,9 +56304,41 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		local function antStatus(message)
 			if toyUse.antLabel then toyUse.antLabel.Text = message end
 		end
+		local function antQuestOpen()
+			local data=gameApi:Cache()
+			local active=data and data.Quests and data.Quests.Active
+			if type(active)~="table" then return false end
+			for _,entry in ipairs(active) do
+				local quest=secureCall(gameApi.Quests.Get,nil,entry.Name)
+				if quest and not quest.Hidden and type(quest.Tasks)=="table" and not (quest.NPC and toyUse.questStopped(quest.NPC)) then
+					for index,goal in pairs(quest.Tasks) do
+						if goal.Type=="Defeat Monsters" and type(goal.MonsterType)=="string" and goal.MonsterType:find("%f[%a]Ants?%f[%A]") then
+							local progress=secureCall(gameApi.Quests.Progress,nil,quest.Name,data)
+							local row=type(progress)=="table" and progress[index]
+							if type(row)=="table" and type(row[1])=="number" and row[1]<1 then return true end
+						end
+					end
+				end
+			end
+			return false
+		end
+		local function canStartAnt()
+			local gui=localPlayer.PlayerGui.ScreenGui
+			if gui.RewardsPopUp.Visible or state.manualAntChoice() then
+				antStatus("Chờ chọn Amulet · Tiếp tục farm")
+				return false
+			end
+			local ok,active=pcall(antQuestOpen)
+			if not ok or not active then
+				antStatus(ok and "Chờ nhiệm vụ đánh kiến" or "Chờ dữ liệu nhiệm vụ")
+				return false
+			end
+			return true
+		end
 		doAntChallenge = function(auto)
 			if os.clock() < (toyUse.antRetry or 0) then return end
 			toyUse.antRetry = os.clock()+2
+			if not canStartAnt() then return end
 			local antChallenge = workspace.Toys:FindFirstChild("Ant Challenge")
 			if not antChallenge or not antChallenge:FindFirstChild("Platform") or not antChallenge:FindFirstChild("Busy") then
 				antStatus("Chờ dữ liệu máy Ant Challenge")
@@ -56325,6 +56366,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				if not inventory:Has({Ticket=10}) then antStatus("Cần 10 Ticket để mua Ant Pass") return end
 				antStatus("Chờ máy bán Ant Pass")
 				toyUse.antRetry = os.clock()+15
+				if not canStartAnt() then return end
 				if toyUse:Do("Ant Pass Dispenser") then
 					inventory.time["Ant Pass"], inventory.time.Ticket = nil, nil
 					toyUse.antRetry = os.clock()+2
@@ -56350,7 +56392,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					return
 				end
 				task.wait(0.5)
-				if state.stop or (auto and not cfg.ant.enabled) then return end
+				if not canStartAnt() or state.stop or (auto and not cfg.ant.enabled) then return end
 				if antChallenge.Busy.Value then antStatus("Đấu trường đang bận") return end
 				antStatus("Đang kích hoạt Ant Challenge")
 				toyUse.antRetry = os.clock()+20
@@ -68238,7 +68280,7 @@ do
 			if count < 25 then status("Chờ đủ ong: " .. count .. "/25") return end
 			local pick
 			for _, candidate in pairs(cells) do
-				if copies[candidate.kind] > 1 and (not pick or copies[candidate.kind] > copies[pick.kind] or (copies[candidate.kind] == copies[pick.kind] and (candidate.x < pick.x or (candidate.x == pick.x and candidate.y < pick.y)))) then
+				if copies[candidate.kind] > math.max(1,toyUse.builder.minimum(candidate.kind)) and (not pick or copies[candidate.kind] > copies[pick.kind] or (copies[candidate.kind] == copies[pick.kind] and (candidate.x < pick.x or (candidate.x == pick.x and candidate.y < pick.y)))) then
 					pick = candidate
 				end
 			end
@@ -68402,15 +68444,20 @@ do
 			local missing = 0
 			for kind in pairs(allowed) do if not counts[kind] then missing = missing + 1 end end
 			if missing == 0 then if cfg.toys.giftStar then status("Đủ Gifted thường · Chờ nâng Amulet") return end halt("Đủ Gifted Rare, Epic và Legendary · Dừng trước Mythic") return end
-			local pick, spare
+			local pick,rank
 			for _, b in ipairs(list) do
-				if b.gifted then
-					if counts[b.kind] > 1 and (not pick or b.pos < pick.pos) then pick = b end
-				elseif (regular[b.kind] > 1 or counts[b.kind]) and (not spare or b.pos < spare.pos) then
-					spare = b
+				local total=(regular[b.kind] or 0)+(counts[b.kind] or 0)
+				local min=toyUse.builder.minimum(b.kind)
+				local priority
+				if total>math.max(1,min) then
+					if b.gifted and counts[b.kind]>1 and (min==0 or not regular[b.kind]) then
+						priority=min>0 and 4 or 2
+					elseif not b.gifted then
+						priority=min>0 and 1 or 3
+					end
 				end
+				if priority and (not rank or priority<rank or (priority==rank and b.pos<pick.pos)) then pick,rank=b,priority end
 			end
-			pick = pick or spare
 			if not pick then status(prefix .. " · Chờ ong trùng phù hợp") return end
 			local stock = tonumber(d.Eggs.RoyalJelly or 0)
 			if not stock or stock < 0 then return end
@@ -68440,6 +68487,223 @@ do
 		end
 		Viet69Blender.alt.jellyShop = shopPosition
 		Viet69Blender.alt.jellyPrice = price
+		do
+			local h={kinds={"Music","Baby","Carpenter","Bubble"},nextCheck=0}
+			toyUse.builder=h
+			local function message(s)
+				if h.label then h.label.Text=s end
+			end
+			function h.minimum(kind)
+				if not cfg.toys.hiveBuild then return 0 end
+				return math.clamp(math.floor(tonumber(cfg.toys["keep"..kind]) or 0),0,10)
+			end
+			local function snapshot()
+				local d=gameApi:Cache()
+				local cells=state.hive and state.hive:FindFirstChild("Cells")
+				if not cells or not d or not d.Eggs or type(d.Honeycomb)~="table" then return end
+				local s={data=d,total=0,n={},gift={},slots={},stock=tonumber(d.Eggs.RoyalJelly or 0)}
+				for col,rows in pairs(d.Honeycomb) do
+					for row,b in pairs(rows) do
+						local x,y=tonumber(tostring(col):match("^x(%d+)$")),tonumber(tostring(row):match("^y(%d+)$"))
+						if x and y and type(b)=="table" and b.Type and b.Type~="" and b.Type~="Empty" then
+							local k=b.Type:gsub(" ?Bee$","")
+							local pos=x..","..y
+							local c=cells:FindFirstChild("C"..pos)
+							local v=c and c:FindFirstChild("CellType")
+							if not v or v.Value~=k.."Bee" or type(b.Traits)~="table" then return end
+							local gift,lock=b.Gifted==true,b.Mutation or b.Mutations or b.Beequip or c:FindFirstChild("MutationCell")
+							for _,trait in pairs(b.Traits) do
+								if trait=="Gifted" then gift=true else lock=true end
+							end
+							if gift~=(c:FindFirstChild("GiftedCell")~=nil) then return end
+							s.total=s.total+1
+							s.n[k]=(s.n[k] or 0)+1
+							if gift then s.gift[k]=(s.gift[k] or 0)+1 end
+							s.slots[pos]={x=x,y=y,pos=pos,k=k,gift=gift,lock=lock}
+						end
+					end
+				end
+				return s
+			end
+			local function eligible(s,b)
+				local k=b.k
+				if b.lock or not (allowed[k] or k=="Basic") or s.n[k]<=math.max(1,h.minimum(k)) then return false end
+				return not b.gift or ((s.gift[k] or 0)>1 and (h.minimum(k)==0 or s.n[k]==s.gift[k]))
+			end
+			function h.canUse(x,y)
+				local s=snapshot()
+				if not s then return false end
+				local b=s.slots[x..","..y]
+				if b and b.gift and (kept[b.pos] or (s.gift[b.k] or 0)<=1) then return false end
+				return not b or h.minimum(b.k)==0 or eligible(s,b)
+			end
+			local file="atlas-builder-"..localPlayer.UserId..".json"
+			local lot
+			local function restore()
+				if not lot then
+					local a=isfile(file) and HttpService:JSONDecode(readfile(file)) or {left=0}
+					assert(type(a.left)=="number" and a.left>=0 and a.left<=1000000)
+					lot=a
+					for pos,k in pairs(a.locks or {}) do kept[pos]={kind=k} end
+				end
+				return lot
+			end
+			local function save()
+				local raw=HttpService:JSONEncode(lot)
+				writefile(file,raw)
+				assert(readfile(file)==raw)
+			end
+			function h.active()
+				if not cfg.toys.hiveBuild then return false end
+				local a=restore()
+				return a.pending or a.left>0
+			end
+			local function inspect(s)
+				local missing,parts=false,{}
+				for _,k in ipairs(h.kinds) do
+					local n,m=s.n[k] or 0,h.minimum(k)
+					if n<m then missing=true end
+					table.insert(parts,k.." "..n.."/"..m)
+				end
+				if h.counts then h.counts.Text=table.concat(parts," · ") end
+				local pick,rank
+				for _,b in pairs(s.slots) do
+					if eligible(s,b) and not kept[b.pos] then
+						local r=b.gift and 3 or (h.minimum(b.k)>0 and 1 or 2)
+						if not rank or r<rank or (r==rank and b.pos<pick.pos) then pick,rank=b,r end
+					end
+				end
+				return missing,pick
+			end
+			local function ready(s)
+				local star=s.data.Amulets and s.data.Amulets.Star
+				for i=2,#names do if star and star.Type==names[i].." Star Amulet" and s.total>=35 then return true end end
+			end
+			local function single(s,allowGifted)
+				local a=s.data.Settings
+				return a and not ((not allowGifted and a.RollToGifted) or a.RollToLegendary or a.RollToMythic or a.RollToMutation)
+			end
+			local function remember(pos,k,gift)
+				if gift and not lot.previous[k] then
+					kept[pos]={kind=k}
+					lot.locks=lot.locks or {}
+					lot.locks[pos]=k
+					g.starCheck=0
+				end
+				lot.previous,lot.cell=nil,nil
+			end
+			local function runBuilder()
+				if cfg.toys.altgifted and not g.restoreBatch() then return end
+				if not cfg.autofarm.enabled or state.stop or state.fasttween or g.busy or g.pending or g.lot or g.unconfirmed or state.bluePending then return end
+				for _,job in ipairs({"Royal Jelly","Gifted Basic","Mutations","Star Amulet"}) do
+					if threads:Get("Auto "..job) then return end
+				end
+				restore()
+				if lot.pending or lot.rolling then pcall(gameApi.CacheUpdate,gameApi) end
+				local s=snapshot()
+				if not s or not s.stock then message("Chờ đồng bộ tổ") return end
+				local missing,b=inspect(s)
+				if lot.pending then
+					if s.stock<lot.base+lot.pending then message("Chờ xác nhận mua Jelly") return end
+					lot.left,lot.pending=lot.pending,nil
+					save()
+				end
+				if lot.rolling then
+					if s.stock>=lot.rolling then message("Chờ xác nhận lượt Jelly") return end
+					if lot.cell and lot.previous then
+						local result=s.slots[lot.cell]
+						if not result then message("Chờ đồng bộ ô vừa roll") return end
+						remember(lot.cell,result.k,result.gift)
+						missing,b=inspect(s)
+					end
+					lot.left=math.max(0,lot.left-(lot.rolling-s.stock))
+					lot.rolling=nil
+					save()
+				end
+				if not missing or (lot.left>0 and s.stock<=lot.base) then
+					if lot.left>0 then lot.left=0 save() end
+					message(missing and "Đã hết lô" or "Đã đủ đội hình")
+					return
+				end
+				if not ready(s) then message("Chờ 35 ong và Silver Star") return end
+				if not b then message("Không còn ong trùng an toàn") return end
+				if not single(s,true) then message("Chờ tắt bộ lọc Auto Jelly trong game") return end
+				local buying=lot.left==0
+				local pos,label
+				local honey=localPlayer.CoreStats.Honey
+				if buying then
+					if honey.Value<2e9 then
+						if lot.wait then lot.wait=nil save() end
+						message("Chờ 2B Honey") return
+					end
+					if lot.wait and honey.Value<(lot.threshold or 2e9)+1e9 then message("Đã dùng hết lô · Chờ tích lại") return end
+					pos,label=shopPosition()
+				else
+					local spawn=localPlayer:FindFirstChild("SpawnPos")
+					if spawn then pos,label=spawn.Value.Position,"Hive" end
+				end
+				if not pos then return end
+				if distanceTo(pos,true)>9 then goTo(pos,label) task.wait(0.4) end
+				if distanceTo(pos,true)>9 or state.stop or state.fasttween or not cfg.autofarm.enabled or not cfg.toys.hiveBuild then return end
+				local fresh=snapshot()
+				if not fresh or fresh.stock~=s.stock or not ready(fresh) or not single(fresh,true) then return end
+				if not buying and fresh.data.Settings.RollToGifted then
+					message("Đang tắt Require Gifted")
+					if not g.setMode(false) then message("Chưa xác nhận tắt Require Gifted · Chờ") return end
+					fresh=snapshot()
+					if not fresh or fresh.stock~=s.stock or not ready(fresh) or not single(fresh)
+						or fresh.data.Settings.RollToGifted~=false or distanceTo(pos,true)>9
+						or state.stop or state.fasttween or not cfg.autofarm.enabled or not cfg.toys.hiveBuild then return end
+				end
+				local need,pick=inspect(fresh)
+				if not need or not pick or b.pos~=pick.pos or pick.k~=b.k or pick.gift~=b.gift then return end
+				if buying then
+					local unit=price(fresh.data,1)
+					if not unit or unit<=0 then return end
+					local amount=math.min(1000,math.floor(1e9/unit))
+					if amount<1 then return end
+					local cost,pkg=price(fresh.data,amount)
+					if not cost or cost>1e9 or cost<unit*amount or honey.Value<2e9 then return end
+					lot={base=s.stock,pending=amount,left=0,wait=true,threshold=honey.Value}
+					save()
+					if gameApi:Event("ItemPackageEvent","Purchase",pkg)==false then lot={left=0} save() return end
+					message("Chờ mua "..amount.." Jelly")
+					return true
+				end
+				lot.cell,lot.previous=b.pos,fresh.gift
+				lot.rolling=s.stock
+				save()
+				local left,ok,hive,found,uses=gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
+				if not ok or type(hive)~="table" or type(left)~="number" or left<0 or left>=s.stock then return end
+				local column=hive["x"..b.x]
+				local result=column and column["y"..b.y]
+				if not result or type(result.Type)~="string" or type(result.Traits)~="table" then return end
+				local gifted=result.Gifted==true
+				for _,trait in pairs(result.Traits) do if trait=="Gifted" then gifted=true end end
+				remember(b.pos,result.Type:gsub(" ?Bee$",""),gifted)
+				gameApi:CacheSet("Honeycomb",hive)
+				gameApi:CacheSet({"Eggs","RoyalJelly"},left)
+				if found then gameApi:CacheSet("DiscoveredBees",found) end
+				if uses then gameApi:CacheSet({"Totals","EggUses"},uses) end
+				gameApi.hiveAt=nil
+				inventory.time["Royal Jelly"]=nil
+				lot.left=math.max(0,lot.left-(s.stock-left))
+				lot.rolling=nil
+				save()
+				message("Đang tìm ong · Còn "..lot.left.." Jelly trong lô")
+				h.nextCheck=os.clock()+0.65
+				return true
+			end
+			function h.step()
+				if not cfg.toys.hiveBuild or h.busy or os.clock()<h.nextCheck then return end
+				h.nextCheck=os.clock()+2
+				h.busy=true
+				local ok,result=pcall(runBuilder)
+				h.busy=false
+				if ok then return result end
+				if result~="return" then message("Chờ kiểm tra dữ liệu Hive Builder") logger.warn(tostring(result)) end
+			end
+		end
 		local function mode(on)
 			gameApi:Event("PlayerSettingsEvent","RollToGifted",on)
 			for i=1,10 do
@@ -68450,6 +68714,7 @@ do
 			end
 			return false
 		end
+		g.setMode=mode
 		local journal="atlas-gifted-batch-"..tostring(localPlayer.UserId)..".json"
 		local loaded,blocked=false,false
 		local function saveLot()
@@ -68550,6 +68815,7 @@ do
 			local p = plan()
 			if not p or (expected and p.stock~=expected) then return end
 			if state.bluePending and cfg.toys.giftStar then return end
+			if not g.lot and toyUse.builder.active() then return end
 			local buying = not g.lot
 			if buying then
 				if expected then return end
@@ -68652,6 +68918,7 @@ do
 			status(p.prefix .. " · Ô " .. b.pos .. " · Đợt này "..g.lot.used.."/"..g.lot.amount.." Jelly")
 			return true,left
 		end
+		g.restoreBatch=loadLot
 		function g.checkStar()
 			if not cfg.toys.altgifted or not cfg.toys.giftStar or not cfg.autofarm.enabled or state.stop or state.fasttween
 				or g.unconfirmed or g.busy or g.pending or os.clock()<(g.starCheck or 0) then return end
@@ -69313,7 +69580,7 @@ do
 
 			local n, O = pcall(function()
 				trips.phase="tasks"
-				if state.manualAntChoice() then return end
+				local choosing=state.manualAntChoice()
 				if state.bluePending and cfg.toys.giftStar and cfg.toys.altgifted then
 					local popup=localPlayer.PlayerGui.ScreenGui.RewardsPopUp
 					if popup.Visible and string.find(popup.AmuletFrame.Title.Text,state.bluePending,1,true) then
@@ -69338,7 +69605,7 @@ do
 					end
 
 					closePopups()
-					if (not trips.batch or trips.batch.index==1) and toyUse.altGifted.checkStar() then return end
+					if not choosing and (not trips.batch or trips.batch.index==1) and toyUse.altGifted.checkStar() then return end
 					if not trips.batch and cfg.ant.enabled and doAntChallenge(true) then return end
 					if trips.hiveJobs() then return end
 					trips.phase="combat"
@@ -70724,7 +70991,7 @@ which bees and get all 3 targets if
 					if toyUse.antLabel then
 						toyUse.antLabel.Text = not on and "Đã tắt" or (cfg.autofarm.enabled and "Chờ lượt kiểm tra" or "Cần bật Autofarm")
 					end
-				end, "ant", "enabled")
+				end, "ant", "enabled", {Tooltip="Chỉ vào sân khi có nhiệm vụ đánh kiến chưa xong."})
 				toyUse.antLabel = antFolder.AddLabel(cfg.ant.enabled and (cfg.autofarm.enabled and "Chờ lượt kiểm tra" or "Cần bật Autofarm") or "Đã tắt")
 				local antMethod = antFolder.AddDropdown("Kill Method", { "Walk", "Tween" }, nil, function(value)
 					if value ~= "Walk" and value ~= "Tween" then return end
@@ -71689,6 +71956,17 @@ which bees and get all 3 targets if
 			end
 
 			do
+				do
+					local builder=controls.alt.AddFolder("Hive Builder",true)
+					builder.AddSwitch("Duy trì đội hình",nil,"toys","hiveBuild")
+					builder.AddLabel("35 ong · Silver trở lên · 2B Honey")
+					builder.AddLabel("Tối đa 1B mỗi đợt · Tính cả Gifted")
+					for _,kind in ipairs(toyUse.builder.kinds) do
+						builder.AddSlider(kind.." Bee",nil,0,10,"toys","keep"..kind)
+					end
+					toyUse.builder.label=builder.AddLabel("Chờ Autofarm")
+					toyUse.builder.counts=builder.AddLabel("Chờ dữ liệu tổ")
+				end
 				local giftedFolder = controls.alt.AddFolder("Auto Gifted", true)
 				local gift = toyUse.altGifted
 				gift.switch = giftedFolder.AddSwitch("Tự tìm Gifted còn thiếu", function(on)
