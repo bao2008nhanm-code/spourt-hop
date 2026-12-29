@@ -54271,6 +54271,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		collectTarget = function(options)
 			local targetKind, targetObject = pickTarget(options)
 			if targetKind == "Token" then
+				if options and options.antHoney and options.antHoney(targetObject) then return false end
 				return collectToken(targetObject)
 			end
 
@@ -56536,6 +56537,18 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						if id and id ~= "0" then antIcons[id] = rank end
 					end
 				end
+				local function antHoney(token)
+					local icon
+					if token.Name==true then
+						if token.Tag=="Honey" or token.Kind=="Honey" then return true end
+						icon=token.Icon
+					else
+						local decal=token:FindFirstChild("FrontDecal")
+						icon=decal and decal.Texture
+					end
+					local id=iconKey(icon)
+					return id=="1472135114" or id=="2028574353"
+				end
 				local function antTokenRank(token,group)
 					if group == tracked.tokenlink then return 3 end
 					local rank,icon
@@ -56575,7 +56588,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local nearest, bestRank
 					for _, group in ipairs({tracked.tokenlink,tracked.tokens}) do
 						for token in pairs(group) do
-							if not visited[token] and (token.Name == true or token.Parent) then
+							if not visited[token] and (token.Name == true or token.Parent) and not antHoney(token) then
 								local pos = token.Position
 								local rank = antTokenRank(token,group)
 								local distance = (pos-p).Magnitude
@@ -56648,6 +56661,55 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					return true
 				end
 
+				local focus,airGoal
+				local function trackAnt(p)
+					local now=os.clock()
+					local danger=warnings[1]>now or warnings[2]>now or warnings[3]>now
+					local best,at,score
+					for mob in pairs(tracked.mobs) do
+						if mob.Name:find("Ant",1,true) then
+							local root=mob:FindFirstChild("HumanoidRootPart")
+							local pos=root and root.Position
+							if pos and math.abs(pos.X-center.X)<=field.Size.X/2+3 and math.abs(pos.Z-center.Z)<=field.Size.Z/2+3 then
+								local dist=math.sqrt((p.X-pos.X)^2+(p.Z-pos.Z)^2)
+								local rank=dist-(focus==mob and 12 or 0)
+								if not score or rank<score then best,at,score=mob,pos,rank end
+								if dist<(mob.Name:find("Giant",1,true) and 32 or 22) then danger=true end
+							end
+						end
+					end
+					if not danger and not focus and not floorGoal and at and not safePath(p,center) then danger=true end
+					if not at or not (danger or focus) then
+						if airGoal and motion then motion:Cancel() motion=nil end
+						focus,airGoal=nil,nil
+						return false
+					end
+					focus=best
+					if floorGoal then antHumanoid:MoveTo(p) end
+					if (floorGoal or loot) and motion then motion:Cancel() motion=nil end
+					floorGoal,loot,arrived,clearSince=nil,nil,nil,nil
+					local x=math.clamp(at.X,center.X-field.Size.X/2+5,center.X+field.Size.X/2-5)
+					local z=math.clamp(at.Z,lanes[1],lanes[3])
+					if warnings[1]>now or warnings[2]>now or warnings[3]>now then
+						z=lanes[lane]
+						if p.Y<center.Y+1 then x=p.X end
+					elseif p.Y<center.Y+1 then
+						x,z=p.X,p.Z
+					end
+					local goal=Vector3.new(x,center.Y+5,z)
+					platform.CanCollide=p.Y>center.Y+1
+					if motion and motion.PlaybackState==Enum.PlaybackState.Playing then
+						if airGoal and (airGoal-goal).Magnitude<5 then return true end
+						motion:Cancel()
+					end
+					airGoal=goal
+					if math.abs(p.X-x)<2 and math.abs(p.Z-z)<2 and p.Y>center.Y+1 and p.Y<center.Y+9 then return true end
+					local speed=math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
+					motion=TweenService:Create(antRoot,TweenInfo.new((goal-p).Magnitude/speed,Enum.EasingStyle.Linear),
+						{CFrame=CFrame.new(goal)*antRoot.CFrame.Rotation})
+					motion:Play()
+					return true
+				end
 				local function standAboveAntField()
 					if not platform then
 						platform = Instance.new("Part")
@@ -56673,6 +56735,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					local p = antRoot.Position
 					evadeMower(p)
+					platform.Position=Vector3.new(p.X,center.Y,p.Z)
+					if trackAnt(p) then return end
 					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
 						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-lanes[lane]) <= 2
 					if lootAntTokens(p,onTop or floorGoal~=nil) then
@@ -56745,7 +56809,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					end
 
-					local farmOptions = { loot = true, avoid = avoidMap }
+					local farmOptions = { loot = true, avoid = avoidMap, antHoney = antHoney }
 
 					if not collectTarget(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
 						local target = randomFieldPosition(farmOptions, true)
