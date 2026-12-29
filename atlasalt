@@ -7262,7 +7262,8 @@ do
 	 local r={history={},failures={},refresh=0}
 	 state.trips=r
 	 function r.reset()
-	  r.batch=nil
+			r.batch=nil
+				  if toyUse.comboJob then toyUse.comboJob.active=false toyUse.comboJob.busy=false toyUse.comboJob.nextCheck=0 end
 	  r.hold,r.owner,r.phase,r.history,r.failures,r.backoff=nil,nil,nil,{},{},nil
 	 end
 	 function r.hiveJobs()
@@ -7284,8 +7285,16 @@ do
 	   end
 	   r.batch=nil
 				r.cursor=i%4+1
-	   return false
+			if cfg.toys.comboAuto and toyUse.comboJob then toyUse.comboJob.nextCheck=0 end
+			return false
 	  end
+			if cfg.toys.comboAuto and toyUse.comboJob then
+			 local clear=true
+			 for _,other in ipairs(jobs) do
+			  if other.busy or other.purchase or other.pending then clear=false break end
+			 end
+			 if clear and toyUse.comboJob.step() then return true end
+			end
 			for offset=0,3 do
 				local i=((r.cursor or 1)-1+offset)%4+1
 	   local job=jobs[i]
@@ -7294,7 +7303,6 @@ do
 	    return true
 	   end
 	  end
-			if cfg.toys.comboAuto and toyUse.comboJob and toyUse.comboJob.step() then return true end
 				  return false
 	 end
 	 function r.alive(t)
@@ -68777,7 +68785,7 @@ do
 			  if not done then note("Chưa xác nhận · Không gửi lại") return end
 			  job.waiting=nil
 			  note("Đã xác nhận · Quét lại tổ")
-			  return
+					return "confirmed"
 			 end
 			 local g=gridOf(s)
 			 if not g then note("Chờ hướng tổ") return end
@@ -68811,7 +68819,7 @@ do
 			  if check~=price then return end
 			 end
 			 if not enabled() then return end
-			 job.waiting={price=price,cash=tonumber(fresh.data.Eggs.Ticket),n=n,a=a,b=b,beeA=identity(one),beeB=identity(two)}
+				job.waiting={untilAt=os.clock()+15,price=price,cash=tonumber(fresh.data.Eggs.Ticket),n=n,a=a,b=b,beeA=identity(one),beeB=identity(two)}
 			 if not price then job.seen[sig]=true end
 			 note(price and ("Mua 1 · "..price.." vé") or ("Đổi "..a.." ↔ "..b))
 			 task.spawn(function()
@@ -68824,13 +68832,43 @@ do
 			 return true
 			end
 			function job.step()
-			 if job.busy or os.clock()<job.nextCheck then return end
+			 if not enabled() or (job.active and job.character~=localPlayer.Character) then
+			  job.active=false
+			  job.nextCheck=0
+			  return false
+			 end
+			 local now=os.clock()
+			 if job.busy then return job.active==true end
+			 if now<job.nextCheck then return job.active==true end
 			 job.busy=true
 			 local ok,v=pcall(run)
 			 job.busy=false
-			 job.nextCheck=os.clock()+3
-			 if not ok then note("Lỗi dữ liệu Hive Combo") warn("[Hive Combo]",v) return end
-			 return v
+			 now=os.clock()
+			 if not ok then
+			  job.active=false
+			  job.nextCheck=now+3
+			  note("Lỗi dữ liệu Hive Combo")
+			  warn("[Hive Combo]",v)
+			  return false
+			 end
+			 if v then
+			  job.active=true
+			  job.character=localPlayer.Character
+			 end
+			 if job.waiting then
+			  if now>=job.waiting.untilAt then
+			   job.active=false
+			   note("Chờ xác nhận · Đã nhường lượt")
+			  end
+			  job.nextCheck=now+(job.active and 0.25 or 2)
+			 elseif job.active and v=="confirmed" then
+			  job.nextCheck=now+1
+			  note("Đã xác nhận · Tiếp tục xếp tổ")
+			 else
+			  job.active=false
+			  job.nextCheck=now+1
+			 end
+			 return job.active==true
 			end
 
 			function h.scanCombo()
@@ -69928,6 +69966,10 @@ do
 
 			local n, O = pcall(function()
 				trips.phase="tasks"
+				 local combo=toyUse.comboJob
+				 if combo and combo.active then
+				  if combo.step() then return end
+				 end
 				local choosing=state.manualAntChoice()
 				if state.bluePending and cfg.toys.giftStar and cfg.toys.altgifted then
 					local popup=localPlayer.PlayerGui.ScreenGui.RewardsPopUp
