@@ -54292,7 +54292,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return true
 		end
 
-		local function collectToken(token)
+		local function collectToken(token,canWalk)
+			if canWalk and not canWalk(token.Position) then return false end
 			getHumanoid():MoveTo(token.Position)
 			local deadline = os.clock() + 1 + distanceTo(token.Position, true) / getHumanoid().WalkSpeed
 			local now = os.clock()
@@ -54300,6 +54301,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			while true do
 				if not RunService.Heartbeat:Wait() or not ((token.Name == true or token.Parent) and not (distanceTo(token.Position) > 200)) then
 					return
+				elseif canWalk and not canWalk(token.Position) then
+					return false
 				elseif not (not (distanceTo(token.Position, true) < 4) and not (deadline < os.clock()) and not (os.clock() - now > 4)) then
 					break
 				end
@@ -54314,7 +54317,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			local targetKind, targetObject = pickTarget(options)
 			if targetKind == "Token" then
 				if options and options.antHoney and options.antHoney(targetObject) then return false end
-				return collectToken(targetObject)
+				return collectToken(targetObject,options and options.antWalk)
 			end
 
 			if targetKind == "Shower" then
@@ -56489,8 +56492,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
 				local floorGoal,clearSince
-				local nextPoint,nextDig=0,0
+				local floorReady,nextDig=false,0
 				local function cancelAntMotion()
+					floorReady=false
 					if floorGoal and antRoot.Parent then antHumanoid:MoveTo(antRoot.Position) end
 					floorGoal,clearSince=nil,nil
 					if guard then guard:Disconnect() guard = nil end
@@ -56682,7 +56686,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						if not onTop or (motion and motion.PlaybackState==Enum.PlaybackState.Playing) then clearSince=nil return false end
 						clearSince=clearSince or now
 						if now-clearSince<0.65 then return false end
-						nextPoint=0
+						nextMoveTime=0
 						floorGoal=home
 						platform.CanCollide=false
 					motion=TweenService:Create(antRoot,TweenInfo.new((home-p).Magnitude/95,Enum.EasingStyle.Linear),
@@ -56697,23 +56701,20 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						floorGoal,clearSince=nil,nil
 						return false
 					end
-					if now<nextPoint then return true end
-					nextPoint=now+0.25
-					for attempt=1,10 do
-						local pt=randomFieldPosition({})
-						local candidate=Vector3.new(pt.X,home.Y,pt.Z)
-						local distance=(candidate-p).Magnitude
-						if distance>5 and math.abs(pt.X-center.X)<=field.Size.X/2-3
-							and math.abs(pt.Z-center.Z)<=field.Size.Z/2-3
-							and safePath(p,candidate) and safePath(candidate,home) then
-							floorGoal=candidate
-							nextPoint=now+math.clamp(distance/math.max(1,antHumanoid.WalkSpeed),0.4,2)
-							antHumanoid:MoveTo(candidate)
-							return true
-						end
+					floorReady=true
+					return true
+				end
+				local function antWalk(target)
+					if not floorReady or not floorGoal or not platform or state.stop or loot or not antChallenge.Busy.Value then return false end
+					local now=os.clock()
+					local p=antRoot.Position
+					if warnings[1]>now or warnings[2]>now or warnings[3]>now or not safePath(p,target) then
+						antHumanoid:MoveTo(p)
+						floorReady=false
+						nextMoveTime=0
+						return false
 					end
-					floorGoal=p
-					antHumanoid:MoveTo(p)
+					floorGoal=target
 					return true
 				end
 
@@ -56734,8 +56735,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 					end
-					if not danger and not focus and not floorGoal and at and not safePath(p,center) then danger=true end
-					if not at or not (danger or focus) then
+					if not danger and not floorGoal and at and not safePath(p,center) then danger=true end
+					if not at or not danger then
 						if airGoal and motion then motion:Cancel() motion=nil end
 						focus,airGoal=nil,nil
 						return false
@@ -56790,6 +56791,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end)
 					end
 					local p = antRoot.Position
+					floorReady=false
 					evadeMower(p)
 					platform.Position=Vector3.new(p.X,center.Y,p.Z)
 					if lootAntTokens(p,true,true) then
@@ -56799,14 +56801,6 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if trackAnt(p) then return end
 					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
 						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-lanes[lane]) <= 2
-					if lootAntTokens(p,onTop or floorGoal~=nil) then
-						if floorGoal then
-							floorGoal=Vector3.new(center.X,center.Y-height,lanes[lane])
-							nextPoint=0
-						end
-						clearSince=nil
-						return
-					end
 					if farmSafeFloor(p,onTop) then return end
 					platform.CanCollide = p.Y > center.Y + 1
 					if motion and motion.PlaybackState == Enum.PlaybackState.Playing then return end
@@ -56829,14 +56823,14 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					if cfg.ant.method == "Tween" then
 						if not platform then standAboveAntField() end
+						if not floorReady then continue end
 						if floorGoal and math.abs(antRoot.Position.Y-(center.Y-height))<4 and os.clock()>=nextDig
 							and not cfg.autofarm.autodig and not state.stopdig then
 							nextDig=os.clock()+0.2
 							pcall(secureCall,gameApi.LocalCollect)
 						end
-						continue
-					end
-					if platform then cancelAntMotion() end
+						if not floorReady then continue end
+					elseif platform then cancelAntMotion() end
 					local avoidMap = {}
 
 					for k in pairs(tracked.mobs) do
@@ -56869,12 +56863,12 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					end
 
-					local farmOptions = { loot = true, avoid = avoidMap, antHoney = antHoney }
+					local farmOptions = { loot = true, avoid = avoidMap, antHoney = antHoney, antWalk = cfg.ant.method=="Tween" and antWalk or nil }
 
-					if not collectTarget(farmOptions) and (not nextMoveTime or nextMoveTime < os.clock()) then
+					if not collectTarget(farmOptions) and (not farmOptions.antWalk or floorReady) and (not nextMoveTime or nextMoveTime < os.clock()) then
 						local target = randomFieldPosition(farmOptions, true)
 
-						if not target then
+						if not target or (farmOptions.antWalk and not antWalk(target)) then
 							nextMoveTime = os.clock() + 0.2
 						else
 							local distance = distanceTo(target, true)
