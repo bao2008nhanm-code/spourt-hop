@@ -69285,7 +69285,7 @@ do
 			local p = plan()
 			if not p or (expected and p.stock~=expected) then return end
 			if state.bluePending and cfg.toys.giftStar then return end
-			if not g.lot and toyUse.builder.active() then return end
+			if not g.lot and toyUse.builder.active() then status("Chờ Hive Build dùng xong lô Jelly") return end
 			local stars=tonumber(p.data.Eggs.StarJelly) or 0
 			local buying = not g.lot and stars<1
 			if buying then
@@ -69318,12 +69318,41 @@ do
 				if not spawn then return end
 				pos, label = spawn.Value.Position, "Hive"
 			end
-			if distanceTo(pos,true) > 9 then goTo(pos,label) task.wait(0.4) end
-			if distanceTo(pos,true) > 9 then return end
-			local fresh = plan()
-			if not fresh or fresh.tier ~= p.tier or fresh.stock ~= p.stock or fresh.pick.pos ~= p.pick.pos
-				or fresh.pick.kind ~= p.pick.kind or fresh.pick.gifted ~= p.pick.gifted then return end
-			if (tonumber(fresh.data.Eggs.StarJelly) or 0)~=stars then return end
+			if distanceTo(pos,true)>9 then
+				status(buying and "Đang đến shop Jelly" or "Đang về tổ · Ô "..p.pick.pos)
+				local moved,err=pcall(goTo,pos,label)
+				if not moved and err~="return" then error(err,0) end
+				task.wait(0.4)
+				if state.stop or state.fasttween or not cfg.toys.altgifted or not cfg.autofarm.enabled then return end
+				if distanceTo(pos,true)>9 and distanceTo(pos,true)<=14 then
+					status("Đang bước sát "..(buying and "shop" or "tổ"))
+					getHumanoid():MoveTo(pos)
+					for _=1,12 do
+						task.wait(0.1)
+						if state.stop or state.fasttween or not cfg.toys.altgifted or not cfg.autofarm.enabled then return end
+						if distanceTo(pos,true)<=9 then break end
+					end
+				end
+				if distanceTo(pos,true)>9 then
+					halt((buying and "Chưa tới shop" or "Chưa tới tổ").." · Cách "..math.ceil(distanceTo(pos,true)).." studs")
+					return
+				end
+			end
+			local function syncPick()
+				for attempt=1,4 do
+					if attempt>1 then
+						task.wait(0.3)
+						if attempt==2 then pcall(gameApi.CacheUpdate,gameApi) end
+					end
+					if state.stop or state.fasttween or distanceTo(pos,true)>9 then return end
+					local v=plan()
+					if v and v.tier==p.tier and v.stock==p.stock and v.pick.pos==p.pick.pos
+						and v.pick.kind==p.pick.kind and v.pick.gifted==p.pick.gifted
+						and (tonumber(v.data.Eggs.StarJelly) or 0)==stars then return v end
+				end
+			end
+			local fresh=syncPick()
+			if not fresh then halt("Tổ hoặc kho đã thay đổi · Chưa dùng Jelly") return end
 			if stars>=1 then
 				local b=fresh.pick
 				g.lastRoll={star=true,kind=b.kind,gifted=b.gifted,seen=fresh.seen,x=b.x,y=b.y,pos=b.pos,before=fresh.counts}
@@ -69378,11 +69407,11 @@ do
 					status("Chưa xác nhận Require Gifted · Chưa roll")
 					return
 				end
-				local check=plan()
-				if not check or check.stock~=fresh.stock or check.tier~=fresh.tier
-					or check.pick.pos~=fresh.pick.pos or check.pick.kind~=fresh.pick.kind
-					or check.pick.gifted~=fresh.pick.gifted or not check.data.Settings
-					or not check.data.Settings.RollToGifted or distanceTo(pos,true)>9 then return end
+				local check=syncPick()
+				if not check or not check.data.Settings or not check.data.Settings.RollToGifted then
+					halt("Chưa đồng bộ ô ong hoặc Require Gifted · Chưa roll")
+					return
+				end
 				fresh=check
 			end
 			local b = fresh.pick
