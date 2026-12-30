@@ -3101,6 +3101,7 @@ serializeTable = function(value, depth)
 end
 
 threads.Add = function(manager, threadId, callback)
+	if threadId=="Autofarm" then manager.watchFarm=true manager.farmStart=os.clock() manager.farmBeat=manager.farmStart end
 	local thread = task.spawn(callback)
 
 	if thread then
@@ -3120,6 +3121,7 @@ threads.Get = function(manager, threadId)
 end
 
 threads.Cancel = function(manager, threadId)
+	if threadId=="Autofarm" then manager.watchFarm=false end
 	local thread = manager.list[threadId]
 
 	if thread then
@@ -56416,6 +56418,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 				return
 			else
+				state.trips.smartEpoch=(state.trips.smartEpoch or 0)+1
+				state.trips.smartField=nil
 				antStatus("Đang đến máy Ant Challenge")
 				reportStatus(3, "Ant Field")
 				logger.log("Doing Ant Challenge")
@@ -69844,7 +69848,10 @@ do
 			end
 
 			reportStatus(1, currentFieldName)
+			state.trips.smartField=currentField
+			state.trips.smartMoving=true
 			goToField()
+			state.trips.smartMoving=false
 			if not held then
 				local material=(toys.progalt or toys.blenderalt) and Viet69Blender.alt.field()==currentFieldName
 				state.trips.begin(currentFieldName,options,material)
@@ -69908,7 +69915,10 @@ do
 
 				if not autofarm.patternenabled or not (not autofarm.patternblacklist or not autofarm.patternblacklist[currentFieldName]) then
 					if not autofarm.farmposenabled then
+						state.trips.smartMoving=true
 						farmStep(options)
+						state.trips.smartMoving=false
+						state.trips.smartAt=os.clock()
 					else
 						local farmposition = autofarm.farmposition
 						local x = vector.X
@@ -69955,10 +69965,16 @@ do
 
 						options.origin = origin
 						options.range = 40
+						state.trips.smartMoving=true
 						farmStep(options)
+						state.trips.smartMoving=false
+						state.trips.smartAt=os.clock()
 					end
 				else
+					state.trips.smartMoving=true
 					walkPattern()
+					state.trips.smartMoving=false
+					state.trips.smartAt=os.clock()
 				end
 			else
 				local v136 = { [tracked.mondo.HumanoidRootPart.Position] = 40 }
@@ -69981,9 +69997,12 @@ do
 
 	autofarmLoop = function()
 		local trips=state.trips
+		trips.smartMoving=false
+		trips.smartAt=nil
 		trips.reset()
 		trips.runner=coroutine.running()
 		while RunService.Heartbeat:Wait() do
+			threads.farmBeat=os.clock()
 			if not state.stop and not state.fasttween then
 			if getHumanoid().Health == 0 then
 				trips.reset()
@@ -70034,6 +70053,7 @@ do
 					trips.phase="tasks"
 					v134()
 				end)
+			trips.smartMoving=false
 			trips.phase=nil
 			if not n and O~="return" then trips.hold=nil end
 				if not n and O ~= "return" and not string.find(O, "invalid key to 'next'", 1, true) then
@@ -70315,20 +70335,206 @@ do
 	local sessionHoneyLabel = Home.AddLabel("Session Honey: 0?")
 	local honeyPerHourLabel = Home.AddLabel("Honey per Hour: 0?")
 
-	threads:Add("Stats", function()
-		while task.wait(1) do
-			if toyUse.builder then pcall(toyUse.builder.scanCombo) end
-			if state and state.trips then pcall(state.trips.checkFields) end
-			if cfg.toys.altvic then pcall(toyUse.altVic.ready) end
-			local n = os.clock() - state.start
-			local P = localPlayer.CoreStats.Honey.Value - state.honeyatstart
-			local H = P / n * 3600
-			uptimeLabel.Text = "Uptime: " .. formatTime(n)
-			serverUptimeLabel.Text = "Server Uptime: " .. formatTime(workspace.ServerTime.Value)
-			sessionHoneyLabel.Text = "Session Honey: " .. formatNumber(P)
-			honeyPerHourLabel.Text = "Honey per Hour: " .. formatNumber(H)
-		end
-	end)
+	do
+	 local info=Home.AddLabel("Watchdog Lite · Đang khởi động")
+	 local detail=Home.AddLabel("Autofarm · Chờ")
+	 local last=Home.AddLabel("Chưa có lỗi")
+	 local recovered,failures,pauseUntil=0,0,0
+	 local workers={}
+	 local function report(name,err)
+	  local line=name.." · "..tostring(err):gsub("%s+"," "):sub(1,90)
+	  last.Text=line
+	  warn("[Watchdog] "..line)
+	 end
+	 local function start(w)
+	  w.beat=os.clock()
+	  threads:Add(w.name,function()
+	   while task.wait(w.delay) do
+	    w.beat=os.clock()
+	    local ok,err=pcall(w.fn)
+	    w.beat=os.clock()
+	    if ok then
+	     if w.errors>0 then recovered=recovered+1 end
+	     w.errors=0
+	    else
+	     w.errors=w.errors+1
+	     report(w.name,err)
+	     if w.errors>=3 then
+	      w.pause=w.beat+60
+	      task.wait(60)
+	      w.pause=0
+	     end
+	    end
+	   end
+	  end)
+	 end
+	 local function add(name,delay,fn)
+	  local w={name=name,delay=delay,fn=fn,errors=0,pause=0}
+	  table.insert(workers,w)
+	  start(w)
+	 end
+	 add("Stats",1,function()
+	  local n=os.clock()-state.start
+	  uptimeLabel.Text="Uptime: "..formatTime(n)
+	  serverUptimeLabel.Text="Server Uptime: "..formatTime(workspace.ServerTime.Value)
+	  local P=localPlayer.CoreStats.Honey.Value-state.honeyatstart
+	  sessionHoneyLabel.Text="Session Honey: "..formatNumber(P)
+	  honeyPerHourLabel.Text="Honey per Hour: "..formatNumber(P/math.max(n,0.001)*3600)
+	 end)
+	 add("WD Fields",2,function() if state.trips then state.trips.checkFields() end end)
+	 add("WD Vic",3,function() if cfg.toys.altvic then toyUse.altVic.ready() end end)
+	 add("WD Combo",10,function() if toyUse.builder then toyUse.builder.scanCombo() end end)
+	 local function pending()
+	  for _,k in ipairs({"comboJob","altGifted","altHQ","builder","hiveLevel"}) do
+	   local j=toyUse[k]
+	   if j and (j.busy or j.waiting or j.pending or j.purchase) then return true end
+	  end
+	 end
+	local smartLabel=Home.AddLabel("Anti-Stuck · Bật")
+	local sample,tries,rest=nil,0,0
+	local function antGuard()
+	 local toys=workspace:FindFirstChild("Toys")
+	 local ant=toys and toys:FindFirstChild("Ant Challenge")
+	 local busy=ant and ant:FindFirstChild("Busy")
+	 return not busy or busy.Value or currentFieldName=="Ant Field"
+	end
+	local function watchIdle(now)
+	 local trips=state.trips
+	 local runner=threads:Get("Autofarm")
+	 local function clear(reason)
+	  sample=nil
+	  return reason
+	 end
+	 if now<rest then return clear("Nghỉ "..math.ceil(rest-now).."s") end
+	 if not runner or not threads.watchFarm or not cfg.autofarm.enabled or state.stop then return clear("Tạm dừng") end
+	 if antGuard() then return clear("Chờ đấu trường trống") end
+	 if trips.runner~=runner or trips.batch or state.fasttween or state.tweennoclip or pending()
+	  or (toyUse.comboJob and toyUse.comboJob.active) or state.manualAntChoice()
+	  or not currentField or not currentFieldName or currentFieldName=="Stump Field" then return clear("Chờ farm") end
+	 if not (trips.smartField==currentField and (trips.smartMoving or (not trips.phase and now-(trips.smartAt or 0)<1.5))) then return clear("Chờ farm") end
+	 local char=localPlayer.Character
+	 local root=char and char:FindFirstChild("HumanoidRootPart")
+	 local hum=char and char:FindFirstChildOfClass("Humanoid")
+	 if not root or not hum or hum.Health<=0 or hum.Sit or root.Anchored then return clear("Chờ nhân vật") end
+	 local here=getFieldAt(root.Position)
+	 if here and here.Name=="Ant Field" then return clear("Đánh kiến") end
+	 local p,h=localPlayer.CoreStats.Pollen.Value,localPlayer.CoreStats.Honey.Value
+	 local pos=root.Position
+	 local s=sample
+	 if not s or s.char~=char or s.field~=currentField or s.epoch~=trips.smartEpoch or now-s.tick>12
+	  or s.p~=p or s.h~=h or (pos.X-s.pos.X)^2+(pos.Z-s.pos.Z)^2>=9 then
+	  if s and (s.p~=p or s.h~=h) then tries=0 end
+	  sample={char=char,field=currentField,epoch=trips.smartEpoch,pos=pos,p=p,h=h,tick=now,start=now,stage=0}
+	  return "Đang theo dõi"
+	 end
+	 s.tick=now
+	 local elapsed=now-s.start
+	 if elapsed<15 then return "Đang theo dõi" end
+	 if elapsed>=90 then
+	  trips.hold=nil
+	  sample=nil
+	  if tries>=3 then tries=0 rest=now+60 end
+	  return "Kiểm tra lại field"
+	 elseif elapsed>=60 and s.stage<3 then
+	  s.stage=3
+	  tries=tries+1
+	  if threads:Get("Autofarm")==runner and coroutine.status(runner)=="suspended"
+	   and pcall(task.cancel,runner) and coroutine.status(runner)=="dead" then
+	   threads.list.Autofarm=nil
+	   trips.smartMoving=false
+	   pcall(stopMovement)
+	   if threads.watchFarm and cfg.autofarm.enabled and not state.stop then
+	    threads:Add("Autofarm",autofarmLoop)
+	    recovered=recovered+1
+	    report("Anti-Stuck","Khởi động lại Autofarm")
+	   end
+	  end
+	  if tries>=3 then tries=0 rest=now+60 sample=nil end
+	  return "Kiểm tra lại Autofarm"
+	 elseif elapsed>=45 and s.stage<2 then
+	  s.stage=2
+	  hum.Jump=true
+	  return "Nhảy thoát kẹt"
+	 elseif elapsed>=30 and s.stage<1 then
+	  s.stage=1
+	  local center=currentField.Position
+	  local goal=Vector3.new(center.X,pos.Y,center.Z)
+	  if (goal-pos).Magnitude<3 then goal=goal+Vector3.new(4,0,0) end
+	  hum:MoveTo(goal)
+	  return "Đi lại trong field"
+	 end
+	 return "Đứng yên "..math.floor(elapsed).."s"
+	end
+
+	local function farm(now)
+	  if state.stop or not cfg.autofarm.enabled or not threads.watchFarm then return "Đã tắt / tạm dừng" end
+	  local age=now-(threads.farmBeat or now)
+	  if threads:Get("Autofarm") then
+	   if now-(threads.farmStart or now)>60 and age<15 then failures=0 end
+	   if age>=15 then return "Đang chờ "..math.floor(age).."s · "..tostring(state.trips.phase or "tác vụ") end
+	   return "Đang chạy"
+	  end
+			if currentFieldName=="Ant Field" or (workspace and antGuard()) then return "Chờ đấu trường trống" end
+			if now<pauseUntil then return "Nghỉ "..math.ceil(pauseUntil-now).."s" end
+	  if age<15 then return "Kiểm tra luồng" end
+	  if pending() or state.fasttween then return "Chờ giao dịch / di chuyển" end
+	  local char=localPlayer.Character
+	  local hum=char and char:FindFirstChildOfClass("Humanoid")
+	  if not hum or hum.Health<=0 then return "Chờ hồi sinh" end
+	  if failures>=3 then failures=0 pauseUntil=now+60 return "Nghỉ 60s" end
+	  failures=failures+1
+	  report("Autofarm","Luồng kết thúc bất thường")
+	  threads:Add("Autofarm",autofarmLoop)
+	  if threads:Get("Autofarm") then recovered=recovered+1 return "Đã khởi động lại" end
+	  return "Chờ kiểm tra lại"
+	 end
+	local sent=0
+	local function publish(now,status)
+	 if now-sent<10 or type(writefile)~="function" then return end
+	 sent=now
+	 local phase=state.trips.phase
+	 if not threads.watchFarm or state.stop or not cfg.autofarm.enabled then status="Đã tắt"
+	 elseif currentFieldName=="Ant Field" then status="Ant Challenge"
+	 elseif phase=="convert" then status="Convert Honey"
+	 elseif phase=="combat" then status="Combat"
+	 elseif toyUse.comboJob and toyUse.comboJob.active then status="Hive Combo"
+	 elseif pending() then status="Chờ giao dịch"
+	 elseif not threads:Get("Autofarm") then status="Chờ Autofarm"
+	 elseif phase=="tasks" and not state.trips.smartMoving then status="Tác vụ khác" end
+	 writefile("atlas-watch-"..localPlayer.UserId..".txt",tostring(os.time()).."|"..status.."|"..tostring(recovered))
+	end
+
+	local function check()
+	  local now=os.clock()
+	  local status="OK"
+	  for _,w in ipairs(workers) do
+	   if now<w.pause then status=w.name.." nghỉ"
+	   elseif not threads:Get(w.name) then
+	    start(w)
+	    recovered=recovered+1
+	   elseif now-w.beat>=30 then
+	    local old=threads:Get(w.name)
+	    if old and pcall(task.cancel,old) and coroutine.status(old)=="dead" then
+	     report(w.name,"Quá 30s")
+	     start(w)
+	     recovered=recovered+1
+	    else status=w.name.." chờ" end
+	   elseif now-w.beat>=15 or w.errors>0 then status=w.name.." chậm" end
+	  end
+			local okSmart,msg=pcall(watchIdle,now)
+			if not okSmart then sample=nil end
+			smartLabel.Text="Anti-Stuck · "..(okSmart and msg or "Chờ dữ liệu")
+			pcall(publish,now,okSmart and msg or "Chờ dữ liệu")
+			detail.Text="Autofarm · "..farm(now)
+	  info.Text="Watchdog · "..status.." · Phục hồi "..recovered
+	 end
+	 threads:Add("WD Lite",function()
+	  while task.wait(5) do
+	   local ok,err=pcall(check)
+	   if not ok then warn("[Watchdog] "..tostring(err)) end
+	  end
+	 end)
+	end
 
 	controls["Stop Everything"] = Home.AddSwitch("Stop Everything", function(stop)
 		if not stop or not threads:Get("Autofarm") then
