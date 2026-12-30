@@ -56547,8 +56547,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local t = math.clamp(((c.X-a.X)*dx+(c.Z-a.Z)*dz)/math.max(0.001,dx*dx+dz*dz),0,1)
 					return (a.X+t*dx-c.X)^2 + (a.Z+t*dz-c.Z)^2 <= r*r
 				end
-				local function safePath(a,b)
-					for mob in pairs(tracked.mobs) do
+				local noAnts={}
+				local function safePath(a,b,ignoreAnts)
+					for mob in pairs(ignoreAnts and noAnts or tracked.mobs) do
 						if mob.Name:find("Ant",1,true) then
 							local root = mob:FindFirstChild("HumanoidRootPart")
 							if not root or nearPath(a,b,root.Position,mob.Name:find("Giant",1,true) and 30 or 20) then return false end
@@ -56607,13 +56608,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					return rank or antIcons[iconKey(icon)] or 4
 				end
 
-				local function lootAntTokens(p,onTop)
+				local urgentLoot,urgentScan = false,0
+				local function lootAntTokens(p,onTop,urgent)
+					urgent = urgent == true
 					local now = os.clock()
 					local clear = warnings[1] <= now and warnings[2] <= now and warnings[3] <= now
-					if loot then
+					if loot and urgentLoot==urgent then
 						local pos = loot.Position
 						if clear and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
-							and safePath(p,pos) and safePath(pos,center) then
+							and safePath(p,pos,urgent) and safePath(pos,center,urgent) then
 							if (pos-p).Magnitude < 4 then
 								arrived = arrived or now
 								if now-arrived < 0.14 then return true end
@@ -56623,28 +56626,37 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 						if motion then motion:Cancel() motion = nil end
+						urgentLoot=false
 						loot, arrived, scanAt = nil, nil, now+0.2
 						return false
 					end
-					if not onTop or not clear or now < scanAt or (motion and motion.PlaybackState == Enum.PlaybackState.Playing) then return false end
-					scanAt = now+0.15
-					if not safePath(p,p) then return false end
-					local nearest, bestRank
+					if not clear then return false end
+					if urgent then
+						if now<urgentScan then return false end
+						urgentScan=now+0.12
+					else
+						if loot or not onTop or now<scanAt or (motion and motion.PlaybackState==Enum.PlaybackState.Playing) then return false end
+						scanAt=now+0.15
+					end
+					if not safePath(p,p,urgent) then return false end
+					local nearest,bestRank,chosen
 					for _, group in ipairs({tracked.tokenlink,tracked.tokens}) do
 						for token in pairs(group) do
 							if not visited[token] and (token.Name == true or token.Parent) and not antHoney(token) then
 								local pos = token.Position
 								local rank = antTokenRank(token,group)
 								local distance = (pos-p).Magnitude
-								if (not bestRank or rank < bestRank or (rank == bestRank and distance < nearest)) and math.abs(pos.Y-(center.Y-height)) <= 7
+								if (rank<=2)==urgent and (not bestRank or rank < bestRank or (rank == bestRank and distance < nearest)) and math.abs(pos.Y-(center.Y-height)) <= 7
 									and math.abs(pos.X-center.X) <= field.Size.X/2 and math.abs(pos.Z-center.Z) <= field.Size.Z/2
-									and safePath(p,pos) and safePath(pos,center) then
-									loot,nearest,bestRank = token,distance,rank
+									and safePath(p,pos,urgent) and safePath(pos,center,urgent) then
+									chosen,nearest,bestRank = token,distance,rank
 								end
 							end
 						end
 					end
-					if not loot then return false end
+					if not chosen then return false end
+					if motion then motion:Cancel() motion=nil end
+					loot,arrived,urgentLoot=chosen,nil,urgent
 					if floorGoal then antHumanoid:MoveTo(p) end
 					platform.CanCollide = false
 					local target = Vector3.new(loot.Position.X,loot.Position.Y+1,loot.Position.Z)
@@ -56780,6 +56792,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local p = antRoot.Position
 					evadeMower(p)
 					platform.Position=Vector3.new(p.X,center.Y,p.Z)
+					if lootAntTokens(p,true,true) then
+						focus,airGoal,floorGoal,clearSince=nil,nil,nil,nil
+						return
+					end
 					if trackAnt(p) then return end
 					local onTop = p.Y > center.Y + 1 and p.Y < center.Y + 9
 						and math.abs(p.X-center.X) <= 5 and math.abs(p.Z-lanes[lane]) <= 2
@@ -68385,16 +68401,20 @@ do
 					end
 				end
 			end
-			if count < 25 then status("Chờ đủ ong: " .. count .. "/25") return end
+			if count < 15 then status("Chờ đủ ong: " .. count .. "/15") return end
+			local locked=toyUse.builder.comboLocks()
+			if not locked then status("Chờ sơ đồ tổ") return end
 			local pick
 			for _, candidate in pairs(cells) do
-				if copies[candidate.kind] > math.max(1,toyUse.builder.minimum(candidate.kind)) and (not pick or copies[candidate.kind] > copies[pick.kind] or (copies[candidate.kind] == copies[pick.kind] and (candidate.x < pick.x or (candidate.x == pick.x and candidate.y < pick.y)))) then
+				if not locked[candidate.x..","..candidate.y] and copies[candidate.kind] > math.max(1,toyUse.builder.minimum(candidate.kind)) and (not pick or copies[candidate.kind] > copies[pick.kind] or (copies[candidate.kind] == copies[pick.kind] and (candidate.x < pick.x or (candidate.x == pick.x and candidate.y < pick.y)))) then
 					pick = candidate
 				end
 			end
 			if not pick then status("Chờ ong trùng loại phù hợp") return end
 			inventory.time["Royal Jelly"] = nil
-			if not inventory:Has({["Royal Jelly"]=1}) then status("Hết Royal Jelly") return end
+			local stars=tonumber(data.Eggs and data.Eggs.StarJelly) or 0
+			pick.item=stars>=1 and "StarJelly" or "RoyalJelly"
+			if stars<1 and not inventory:Has({["Royal Jelly"]=1}) then status("Hết Star Jelly và Royal Jelly") return end
 			status((red and "Đỏ ✓" or "Đỏ …") .. (blue and " · Xanh ✓" or " · Xanh …") .. " · Ô " .. pick.x .. "," .. pick.y)
 			return pick
 		end
@@ -68414,14 +68434,15 @@ do
 			local fresh = ready()
 			if not fresh or fresh.x ~= pick.x or fresh.y ~= pick.y or fresh.kind ~= pick.kind or not cfg.toys.althq then return end
 			hq.busy = true
-			local ok, left, success, hive, found, uses = pcall(gameApi.Event, gameApi, "ConstructHiveCellFromEgg", pick.x, pick.y, "RoyalJelly", 1, false)
+			local ok, left, success, hive, found, uses = pcall(gameApi.Event, gameApi, "ConstructHiveCellFromEgg", pick.x, pick.y, fresh.item, 1, false)
 			hq.busy = false
 			hq.nextCheck = os.clock() + 2
 			if not ok or not success or type(left) ~= "number" or type(hive) ~= "table" then
 				stop("Chưa xác nhận Jelly · Đã dừng")
 				return true
 			end
-			gameApi:CacheSet({"Eggs","RoyalJelly"}, left)
+			gameApi:CacheSet({"Eggs",fresh.item}, left)
+			inventory.time["Star Jelly"]=nil
 			gameApi:CacheSet("Honeycomb", hive)
 			if found then gameApi:CacheSet("DiscoveredBees", found) end
 			if uses then gameApi:CacheSet({"Totals","EggUses"}, uses) end
@@ -68435,7 +68456,7 @@ do
 		local g = {nextCheck=0}
 		toyUse.altGifted = g
 		local names = {"Bronze","Silver","Gold","Diamond","Supreme"}
-		local budgets = {500e6,1.5e9,5e9,25e9,100e9}
+		local budgets = {500e6,1.5e9,3e9,15e9,100e9}
 		local allowed = {}
 		for kind in string.gmatch("Bomber Brave Bumble Cool Hasty Looker Rad Rascal Stubborn Bubble Bucko Commander Demo Exhausted Fire Frosty Honey Rage Riley Shocked Baby Carpenter Demon Diamond Lion Music Ninja Shy", "%a+") do
 			allowed[kind] = true
@@ -68495,7 +68516,7 @@ do
 			local wait=g.discovery
 			if wait and seen>wait.seen then g.discovery=nil g.starCheck=0 end
 			local prefix = name .. " · " .. seen .. "/" .. req.Value .. " Gifted"
-			if seen >= req.Value and (cfg.toys.giftStar or (tonumber(d.Eggs.RoyalJelly) or 0)<=0) then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
+			if seen >= req.Value and (cfg.toys.giftStar or ((tonumber(d.Eggs.RoyalJelly) or 0)<=0 and (tonumber(d.Eggs.StarJelly) or 0)<=0)) then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
 			local counts, regular, list = {}, {}, {}
 			local verified={}
 			local cells = state.hive and state.hive:FindFirstChild("Cells")
@@ -68552,6 +68573,8 @@ do
 			local missing = 0
 			for kind in pairs(allowed) do if not counts[kind] then missing = missing + 1 end end
 			if missing == 0 then if cfg.toys.giftStar then status("Đủ Gifted thường · Chờ nâng Amulet") return end halt("Đủ Gifted Rare, Epic và Legendary · Dừng trước Mythic") return end
+			local locked=toyUse.builder.comboLocks()
+			if not locked then status("Chờ sơ đồ tổ") return end
 			local pick,rank
 			for _, b in ipairs(list) do
 				local total=(regular[b.kind] or 0)+(counts[b.kind] or 0)
@@ -68564,7 +68587,7 @@ do
 						priority=min>0 and 1 or 3
 					end
 				end
-				if priority and (not rank or priority<rank or (priority==rank and b.pos<pick.pos)) then pick,rank=b,priority end
+				if priority and not locked[b.pos] and (not rank or priority<rank or (priority==rank and b.pos<pick.pos)) then pick,rank=b,priority end
 			end
 			if not pick then status(prefix .. " · Chờ ong trùng phù hợp") return end
 			local stock = tonumber(d.Eggs.RoyalJelly or 0)
@@ -68687,6 +68710,33 @@ do
 			 end
 			 return g
 			end
+			function h.comboLocks(s,g)
+			 s=s or snapshot()
+			 if not s then return end
+			 if not g then
+			  local ok,grid=pcall(gridOf,s)
+			  if not ok or not grid then return end
+			  g=grid
+			 end
+			 local index,locked,fixed={},{},{}
+			 for p,v in pairs(g) do index[v.x..":"..v.y]=p end
+			 for i,r in ipairs(combos) do
+			  for _,v in pairs(g) do
+			   local cells={}
+			   for k in r[2]:gmatch("%S+") do
+			    local d=shapes[i][#cells+1]
+			    local t=index[(v.x+d[1])..":"..(v.y+d[2])]
+			    if not t or s.slots[t].k~=k then cells=nil break end
+			    table.insert(cells,t)
+			   end
+			   if cells then
+			    fixed[i]=true
+			    for _,t in ipairs(cells) do locked[t]=i end
+			   end
+			  end
+			 end
+			 return locked,fixed
+			end
 			function h.plan(s,g)
 			 local index,used,at,order,steps={}, {}, {}, {}, {}
 			 for p,v in pairs(g) do
@@ -68723,24 +68773,25 @@ do
 			  end
 			  return {targets=targets,sim=sim,moves=moves}
 			 end
-			 local fixed={}
-			 for i in ipairs(combos) do
-			  for _,p in ipairs(order) do
-			   local f=fit(i,p,true)
-			   if f then
-			    fixed[i]=p
-			    for _,t in ipairs(f.targets) do used[t]=i end
-			    break
+			 local locked,fixed=h.comboLocks(s,g)
+			 for t,i in pairs(locked) do used[t]=i end
+			 for _,t in ipairs(order) do
+			  local i=locked[t]
+			  if i and not at[t].gift then
+			   for _,q in ipairs(order) do
+			    if not used[q] and at[q].gift and at[q].k==at[t].k then
+			     at[t],at[q]=at[q],at[t]
+			     table.insert(steps,{combos[i][1],q.." ↔ "..t})
+			     break
+			    end
 			   end
 			  end
 			 end
 			 for i,r in ipairs(combos) do
 			  local best
-			  if fixed[i] then
-			   for t,n in pairs(used) do if n==i then used[t]=nil end end
-			  end
+			  if fixed[i] and r.status then r.status.Text="Giữ vị trí combo" end
 			  for _,p in ipairs(order) do
-			   if not fixed[i] or fixed[i]==p then
+			   if not fixed[i] then
 			    local f=fit(i,p,false)
 			    if f and (not best or #f.moves<#best.moves) then best=f end
 			   end
@@ -68955,6 +69006,8 @@ do
 				local s=snapshot()
 				if not s then return false end
 				local b=s.slots[x..","..y]
+				local locked=h.comboLocks(s)
+				if not locked or locked[x..","..y] then return false end
 				if b and b.gift and (kept[b.pos] or (s.gift[b.k] or 0)<=1) then return false end
 				return not b or h.minimum(b.k)==0 or eligible(s,b)
 			end
@@ -68980,6 +69033,7 @@ do
 				return a.pending or a.left>0
 			end
 			local function inspect(s)
+				local locked=h.comboLocks(s)
 				local missing,parts=false,{}
 				for _,k in ipairs(h.kinds) do
 					local n,m=s.n[k] or 0,h.minimum(k)
@@ -68989,7 +69043,7 @@ do
 				if h.counts then h.counts.Text=table.concat(parts," · ") end
 				local pick,rank
 				for _,b in pairs(s.slots) do
-					if eligible(s,b) and not kept[b.pos] then
+					if eligible(s,b) and not kept[b.pos] and locked and not locked[b.pos] then
 						local r=b.gift and 3 or (h.minimum(b.k)>0 and 1 or 2)
 						if not rank or r<rank or (r==rank and b.pos<pick.pos) then pick,rank=b,r end
 					end
@@ -69170,9 +69224,9 @@ do
 					assert(valid(p.before) and valid(p.amount) and p.amount>0 and p.amount<=1000000)
 					p.at=os.clock()
 				end
-				if s.unconfirmed then assert(a and valid(s.unconfirmed) and type(s.lastRoll)=="table") end
+				if s.unconfirmed then assert(valid(s.unconfirmed) and type(s.lastRoll)=="table" and (a or s.lastRoll.star)) end
 				if s.discovery then s.discovery.at=os.clock() s.discovery.nextRefresh=nil s.discovery.refreshed=nil end
-				if a and s.kept then
+				if s.kept then
 					for pos,v in pairs(s.kept) do kept[pos]={kind=v.kind} end
 				end
 				g.lot,g.pending,g.waitIncome=a,p,s.waitIncome==true
@@ -69207,13 +69261,15 @@ do
 			if g.unconfirmed then
 				pcall(gameApi.CacheUpdate,gameApi)
 				local updated=gameApi:Cache()
-				local remaining=updated and updated.Eggs and tonumber(updated.Eggs.RoyalJelly)
+				local star=g.lastRoll and g.lastRoll.star
+				local remaining=updated and updated.Eggs and tonumber(updated.Eggs[star and "StarJelly" or "RoyalJelly"] or 0)
 				if not remaining or remaining<0 or remaining>=g.unconfirmed or not updated.Honeycomb or not verifyRoll(updated.Honeycomb,remaining) then
 					halt("Đang chờ đồng bộ Jelly · Không roll lại")
 					return
 				end
 				local before=g.unconfirmed
 				g.unconfirmed=nil
+				if star then saveLot() return true end
 				if debit(before,remaining) then return true end
 			end
 			if g.pending then
@@ -69237,7 +69293,8 @@ do
 			if not p or (expected and p.stock~=expected) then return end
 			if state.bluePending and cfg.toys.giftStar then return end
 			if not g.lot and toyUse.builder.active() then return end
-			local buying = not g.lot
+			local stars=tonumber(p.data.Eggs.StarJelly) or 0
+			local buying = not g.lot and stars<1
 			if buying then
 				if expected then return end
 				if g.waitIncome then
@@ -69248,7 +69305,7 @@ do
 					g.waitIncome=nil
 					if not saveLot() then return end
 				end
-			elseif p.stock<=g.lot.reserve then
+			elseif stars<1 and p.stock<=g.lot.reserve then
 				g.lot=nil
 				g.waitIncome=true
 				saveLot()
@@ -69273,6 +69330,28 @@ do
 			local fresh = plan()
 			if not fresh or fresh.tier ~= p.tier or fresh.stock ~= p.stock or fresh.pick.pos ~= p.pick.pos
 				or fresh.pick.kind ~= p.pick.kind or fresh.pick.gifted ~= p.pick.gifted then return end
+			if (tonumber(fresh.data.Eggs.StarJelly) or 0)~=stars then return end
+			if stars>=1 then
+				local b=fresh.pick
+				g.lastRoll={star=true,kind=b.kind,gifted=b.gifted,seen=fresh.seen,x=b.x,y=b.y,pos=b.pos,before=fresh.counts}
+				g.unconfirmed=stars
+				if not saveLot() then return end
+				local left,success,hive,discovered,uses=gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"StarJelly",1,false)
+				if not success or type(hive)~="table" or left~=stars-1 or not verifyRoll(hive,left,true) then
+					halt("Chờ xác nhận Star Jelly · Ô "..b.pos)
+					return true
+				end
+				g.unconfirmed=nil
+				gameApi:CacheSet({"Eggs","StarJelly"},left)
+				gameApi:CacheSet("Honeycomb",hive)
+				if discovered then gameApi:CacheSet("DiscoveredBees",discovered) end
+				if uses then gameApi:CacheSet({"Totals","EggUses"},uses) end
+				inventory.time["Star Jelly"]=nil
+				gameApi.hiveAt=nil
+				if not saveLot() then return true end
+				status(p.prefix.." · Ô "..b.pos.." · Còn "..left.." Star Jelly")
+				return true
+			end
 			if buying then
 				local unit = price(fresh.data,1)
 				if not unit then status("Chưa đọc được giá Jelly bằng Honey") return end
@@ -72519,9 +72598,9 @@ which bees and get all 3 targets if
 					hq.nextCheck = 0
 					if hq.label then hq.label.Text = on and "Kiểm tra hai nhà HQ" or "Đã tắt" end
 				end, "toys", "althq", {
-					Tooltip = "Cần Autofarm và 25 ong. Mỗi lượt thay một ong trùng loại bằng Royal Jelly. Dừng khi mở cả hai HQ.",
+					Tooltip = "Cần Autofarm và 15 ong. Ưu tiên Star Jelly có sẵn, hết thì dùng Royal Jelly cho ong trùng ngoài combo. Dừng khi mở cả hai HQ.",
 				})
-				hq.label = automatic.AddLabel("HQ · Cần 25 ong và Autofarm")
+				hq.label = automatic.AddLabel("HQ · Cần 15 ong và Autofarm")
 
 				local vic = toyUse.altVic
 				automatic.AddLabel("Stinger target")
@@ -72602,13 +72681,14 @@ which bees and get all 3 targets if
 					gift.nextCheck = 0
 					if gift.label then gift.label.Text = on and "Chờ Autofarm và dữ liệu tổ" or "Đã tắt" end
 				end, "toys", "altgifted", {
-					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Sẽ tạm bật Require Gifted mỗi khi roll, giữ các tùy chọn khác. Đủ mốc Honey tự mua một lô. Jelly có sẵn không kích hoạt roll. Lượt cuối có thể vượt số lượng vì Require Gifted. Không tìm Mythic.",
+					Tooltip = "Ưu tiên Gifted trùng, sau đó ong thường trùng. Sẽ tạm bật Require Gifted mỗi khi roll, giữ các tùy chọn khác. Đủ mốc Honey tự mua một lô. Dùng Star Jelly có sẵn trước, không cần chờ đủ Honey. Không tự mua Star Jelly. Lượt cuối có thể vượt số lượng vì Require Gifted. Không tìm Mythic.",
 				})
 				giftedFolder.AddSwitch("Tự nâng Star Amulet",nil,"toys","giftStar")
 				giftedFolder.AddSlider("Quay thêm tìm Blue Pollen",nil,0,5,"toys","blueExtra")
 				gift.amuletLabel=giftedFolder.AddLabel("Ưu tiên Blue Pollen · Không quay lại SSA")
-				giftedFolder.AddLabel("Bronze 500M · Silver 1.5B · Gold 5B")
-				giftedFolder.AddLabel("Diamond 25B · Supreme 100B")
+				giftedFolder.AddLabel("Bronze 500M · Silver 1.5B · Gold 3B")
+				giftedFolder.AddLabel("Diamond 15B · Supreme 100B")
+				giftedFolder.AddLabel("Ưu tiên Star Jelly có sẵn · Không chờ Honey")
 				gift.label = giftedFolder.AddLabel("Chờ bật tìm Gifted")
 				gift.label.TextWrapped = true
 				gift.label.Size = UDim2.new(1,-10,0,44)
