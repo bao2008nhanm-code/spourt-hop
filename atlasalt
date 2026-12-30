@@ -1382,6 +1382,37 @@ gameApi.Event = function(api, eventName, ...)
 	end
 	local remote = api.Events[eventName]
 	if not remote:IsA("RemoteEvent") then
+		local function afterRoll(...)
+		 if select(2,...) then
+		  local tag={}
+		  api.lastBeePopup=tag
+		  task.delay(0.35,function()
+		   for _=1,16 do
+		    if api.lastBeePopup~=tag then return end
+		    local ok,closed=pcall(function()
+		     local screen=localPlayer.PlayerGui:FindFirstChild("ScreenGui")
+		     local popup=screen and screen:FindFirstChild("BeePopUp")
+		     if not popup or not popup.Visible or popup.AbsoluteSize.X<=10 then return false end
+		     local close=require(ReplicatedStorage.Gui.BeePopUp).Close
+		     if api.lastBeePopup==tag and popup.Visible then
+		      secureCall(close)
+		      return true
+		     end
+		    end)
+		    if ok and closed then return end
+		    task.wait(0.15)
+		   end
+		  end)
+		 end
+		 return ...
+		end
+		if eventName=="ConstructHiveCellFromEgg" then
+		 local item=select(3,...)
+		 if item=="RoyalJelly" or item=="Basic" then
+		  api.lastBeePopup=nil
+		  return afterRoll(remote:InvokeServer(...))
+		 end
+		end
 		return remote:InvokeServer(...)
 	end
 	return remote:FireServer(...)
