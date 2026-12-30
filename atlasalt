@@ -69045,8 +69045,7 @@ do
 				return missing,pick
 			end
 			local function ready(s)
-				local star=s.data.Amulets and s.data.Amulets.Star
-				for i=2,#names do if star and star.Type==names[i].." Star Amulet" and s.total>=35 then return true end end
+				return s.total>=30
 			end
 			local function single(s,allowGifted)
 				local a=s.data.Settings
@@ -69094,18 +69093,18 @@ do
 					message(missing and "Đã hết lô" or "Đã đủ đội hình")
 					return
 				end
-				if not ready(s) then message("Chờ 35 ong và Silver Star") return end
+				if not ready(s) then message("Chờ đủ 30 ong") return end
 				if not b then message("Không còn ong trùng an toàn") return end
 				if not single(s,true) then message("Chờ tắt bộ lọc Auto Jelly trong game") return end
 				local buying=lot.left==0
 				local pos,label
 				local honey=localPlayer.CoreStats.Honey
 				if buying then
-					if honey.Value<2e9 then
+					if honey.Value<100e6 then
 						if lot.wait then lot.wait=nil save() end
-						message("Chờ 2B Honey") return
+						message("Chờ 100M Honey") return
 					end
-					if lot.wait and honey.Value<(lot.threshold or 2e9)+1e9 then message("Đã dùng hết lô · Chờ tích lại") return end
+					if lot.wait and lot.build100 and honey.Value<(lot.threshold or 100e6)+50e6 then message("Đã dùng hết lô · Chờ tích lại") return end
 					pos,label=shopPosition()
 				else
 					local spawn=localPlayer:FindFirstChild("SpawnPos")
@@ -69129,11 +69128,11 @@ do
 				if buying then
 					local unit=price(fresh.data,1)
 					if not unit or unit<=0 then return end
-					local amount=math.min(1000,math.floor(1e9/unit))
+					local amount=math.min(1000,math.floor(50e6/unit))
 					if amount<1 then return end
 					local cost,pkg=price(fresh.data,amount)
-					if not cost or cost>1e9 or cost<unit*amount or honey.Value<2e9 then return end
-					lot={base=s.stock,pending=amount,left=0,wait=true,threshold=honey.Value}
+					if not cost or cost>50e6 or cost<unit*amount or honey.Value<100e6 then return end
+					lot={base=s.stock,pending=amount,left=0,wait=true,build100=true,threshold=honey.Value}
 					save()
 					if gameApi:Event("ItemPackageEvent","Purchase",pkg)==false then lot={left=0} save() return end
 					message("Chờ mua "..amount.." Jelly")
@@ -72661,7 +72660,7 @@ which bees and get all 3 targets if
 					toyUse.builder.comboUI(controls.alt)
 					local builder=controls.alt.AddFolder("Hive Builder",true)
 					builder.AddSwitch("Duy trì đội hình",nil,"toys","hiveBuild")
-					builder.AddLabel("35 ong · Silver trở lên · 2B Honey")
+					builder.AddLabel("30 ong · Không cần Amulet · 100M Honey")
 					builder.AddLabel("Tối đa 1B mỗi đợt · Tính cả Gifted")
 					for _,kind in ipairs(toyUse.builder.kinds) do
 						builder.AddSlider(kind.." Bee",nil,0,10,"toys","keep"..kind)
