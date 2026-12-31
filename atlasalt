@@ -70105,15 +70105,22 @@ do
 		while RunService.Heartbeat:Wait() do
 			threads.farmBeat=os.clock()
 			if not state.stop and not state.fasttween then
-			if getHumanoid().Health == 0 then
-				trips.reset()
-					localPlayer.CharacterAdded:Wait()
-					task.wait(1)
-					state.stopface = nil
-				else
-					state.stopface = nil
-					state.stopfasttween = nil
+			local char=localPlayer.Character
+				local hum=char and char:FindFirstChildOfClass("Humanoid")
+				if not hum or hum.Health<=0 or not char:FindFirstChild("HumanoidRootPart") then
+					trips.reset()
+					repeat
+						task.wait(0.5)
+						threads.farmBeat=os.clock()
+						char=localPlayer.Character
+						hum=char and char:FindFirstChildOfClass("Humanoid")
+					until state.stop or not cfg.autofarm.enabled or (hum and hum.Health>0 and char:FindFirstChild("HumanoidRootPart"))
+					state.stopface=nil
+					state.stopfasttween=nil
+					continue
 				end
+				state.stopface=nil
+				state.stopfasttween=nil
 
 			local n, O = pcall(function()
 				trips.phase="tasks"
