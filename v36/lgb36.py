@@ -449,7 +449,7 @@ def run(tabs,rotate=False,bridge=None):
             def row(x,c=0):
                 x="".join(k if k.isprintable() else " " for k in x)
                 out.append("│ "+f"\033[{[97,93,91,91][c]}m"+x[:width].ljust(width)+"\033[96m │")
-            row(("LGB36 Long Run •  2×2  •  "+str(len(tabs))+" acc").center(width))
+            row(("LGB36 Recovery •  2×2  •  "+str(len(tabs))+" acc").center(width))
             values=[v for k,v in meter.pss.items() if k in ids and k in meter.stats]
             total=str(round(sum(v[1] for v in values)/1024)) if values else "--"
             sw=str(round(sum(v[2] for v in values)/1024)) if values and all(v[2]!=None for v in values) else "--"
@@ -560,6 +560,31 @@ def run(tabs,rotate=False,bridge=None):
                         problem(t["name"],"ANR • đến lượt mở lại")
                     elif not prev or prev[0]!=pid:anr_hits[p]=(pid,now,meter.anr[pid])
                 else:anr_hits.pop(p,None)
+                if (bridge and pid and not w.pending and not w.blocked and p not in first
+                    and p in sent and now>=next_close and now>=w.until and p in bridge.dead):
+                    request=bridge.dead.get(p)
+                    if (request and request[0]==pid and request[1]>=sent[p] and 0<=time.time()-request[1]<8
+                        and online() and processes().get(key)==pid and bridge.dead.get(p)==request):
+                        try:
+                            launch(p,dict(t,_attempt=1),True)
+                        except (ValueError,RuntimeError) as e:
+                            problem(t["name"],str(e))
+                            w.until=now+15
+                            continue
+                        bridge.dead.pop(p,None)
+                        bridge.signals.pop(p,None)
+                        sent[p]=time.time()
+                        accepted.discard(p)
+                        due[p]=inf
+                        tries[p]=1
+                        states[p]=Watch()
+                        states[p].tried(time.monotonic())
+                        deadline[p]=time.monotonic()+60
+                        next_close=time.monotonic()+GAP
+                        next_open=max(next_open,time.monotonic()+30)
+                        sort_at=time.monotonic()+6
+                        event(t["name"],"Auto Recovery • chưa hồi sinh sau 30s")
+                        continue
                 status=w.check(pid,now)
                 timed=bool(pid and not w.pending and not w.blocked and now>=due[p] and now>=w.until)
                 if w.pending or w.blocked:due[p]=inf;first.discard(p)
@@ -612,7 +637,13 @@ def run(tabs,rotate=False,bridge=None):
             nap=10 if all(v!=inf or states[k].blocked or k in rest for k,v in due.items()) else 4
             timers=list(due.values())+list(deadline.values())+[v[0] for v in rest.values()]+[next_open,next_close,sort_at]
             delay=min([nap]+[max(.2,x-now) for x in timers if now<x<inf])
-            if read_keys:io.select([sys.stdin],[],[],delay)
+            if bridge:
+                until=time.monotonic()+delay
+                while time.monotonic()<until:
+                    if read_keys and io.select([sys.stdin],[],[],0)[0]:break
+                    if bridge.wake.wait(min(0.4,max(0,until-time.monotonic()))):break
+                bridge.wake.clear()
+            elif read_keys:io.select([sys.stdin],[],[],delay)
             else:time.sleep(delay)
             failures=0
         except Exception as exc:
@@ -837,6 +868,8 @@ class Bridge(HTTPServer):
         self.tabs=tabs
         self.key='/'+secrets.token_hex(16)+'/'
         self.signals={}
+        self.dead={}
+        self.wake=threading.Event()
         super().__init__(('127.0.0.1',0),Receiver)
     def sender(self,port):
         # IPv4 and IPv4-mapped IPv6 loopback, client side only.
@@ -854,6 +887,33 @@ class Bridge(HTTPServer):
  local send=request or http_request or (syn and syn.request)
  if type(send)~="function" then return end
  local pl=game:GetService("Players").LocalPlayer
+ while not pl do task.wait(0.5) pl=game:GetService("Players").LocalPlayer end
+ task.spawn(function()
+  local since,armed,notified,last=false,false,false,-100
+  local function report(kind)
+   local ok,res=pcall(send,{Url="http://127.0.0.1:PORTKEY"..tostring(game.PlaceId).."/"..kind,Method="GET"})
+   return ok and res and res.StatusCode==200
+  end
+  while task.wait(0.5) do
+   local ch=pl.Character
+   local hum=ch and ch:FindFirstChildOfClass("Humanoid")
+   local now=os.clock()
+   if hum and hum.Health>0 then
+    if last>=0 then report("alive") end
+    armed,since,notified,last=true,false,false,-100
+   elseif (hum and hum.Health<=0) or armed then
+    since=since or now
+    if now-since>=15 and not notified then
+     notified=true
+     warn("[Auto Recovery] Chờ hồi sinh 15s")
+    end
+    if now-since>=30 and now-last>=5 then
+     last=now
+     report("dead")
+    end
+   end
+  end
+ end)
  while not (pl and pl.Character and pl.Character:FindFirstChild("HumanoidRootPart")) do
   task.wait(1)
   pl=game:GetService("Players").LocalPlayer
@@ -870,16 +930,22 @@ class Receiver(BaseHTTPRequestHandler):
     def do_GET(self):
         b=self.server
         result=403
-        if re.fullmatch(b.key+r'[1-9][0-9]{0,19}',self.path):
+        match=re.fullmatch(b.key+r'([1-9][0-9]{0,19})(?:/(dead|alive))?',self.path)
+        if match:
             at=time.time()
             try:
                 p=b.sender(self.client_address[1])
                 if p:
                     t=b.tabs[p]
-                    if t.get('code','').startswith('https://') or self.path==b.key+str(t.get('place',PLACE)):
+                    if t.get('code','').startswith('https://') or match[1]==str(t.get('place',PLACE)):
                         pid=processes().get((t['uid'],p))
                         if pid:
-                            b.signals[p]=(pid,at)
+                            if match[2]=="dead":
+                                b.dead[p]=(pid,at)
+                                b.wake.set()
+                            else:
+                                b.dead.pop(p,None)
+                                if not match[2]:b.signals[p]=(pid,at)
                             result=200
             except RuntimeError:pass
         try:
@@ -988,7 +1054,7 @@ def main():
                 u=t["name"] if t["name"]!=p else "Chưa có tên"
                 account(f"{n:02} "+("+ " if p in a else "- "),p,u,label([t["code"]],b) if t.get("place") else "Mục 04")
             bar("├┤")
-            row("LGB36 Long Run  Auto Sort 2x2")
+            row("LGB36 Recovery  Auto Sort 2x2")
             for n,x in enumerate(["Start auto rejoin","Clone / Username","Setup package to run","Setup game and private sv"],1):row(f"{n:02}   {x}")
             bar("╰╯")
             k=int(input("\033[0mChọn (0 thoát): "))
