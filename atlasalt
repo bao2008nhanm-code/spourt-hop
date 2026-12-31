@@ -54315,6 +54315,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 		collectTarget = function(options)
 			local targetKind, targetObject = pickTarget(options)
+			if options and options.antHoney and targetKind ~= "Token" then return false end
 			if targetKind == "Token" then
 				if options and options.antHoney and options.antHoney(targetObject) then return false end
 				return collectToken(targetObject,options and options.antWalk)
@@ -56488,21 +56489,21 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end))
 				local antRoot = getRootPart()
 				local antHumanoid = getHumanoid()
-				local height = 16
+				local height = 12 - 5 -- platform is 5 studs below the flight target
 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
 				local floorGoal,clearSince
 				local floorReady,nextDig=false,0
 				local function cancelAntMotion()
 					floorReady=false
-					if floorGoal and antRoot.Parent then antHumanoid:MoveTo(antRoot.Position) end
+					if floorGoal and antRoot.Parent then antHumanoid:Move(Vector3.zero) end
 					floorGoal,clearSince=nil,nil
 					if guard then guard:Disconnect() guard = nil end
 					if motion then motion:Cancel() motion = nil end
 					if platform then platform:Destroy() platform = nil end
 				end
 				local lane = 2
-				local pitch = math.min(19, math.max(1, field.Size.Z/2 - 4))
+				local pitch = math.min(19, math.max(1, field.Size.Z/2 - 5))
 				local lanes = {center.Z-pitch, center.Z, center.Z+pitch}
 				local warnings = {0,0,0}
 				local function evadeMower(p)
@@ -56546,6 +56547,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 				local loot, arrived, scanAt = nil, nil, 0
 				local visited = setmetatable({}, {__mode="k"})
+				local function insideAnt(pos)
+					return math.abs(pos.X-center.X)<=field.Size.X/2-5 and math.abs(pos.Z-center.Z)<=field.Size.Z/2-5
+						and math.abs(pos.Y-(center.Y-height))<=7
+				end
 				local function nearPath(a,b,c,r)
 					local dx,dz = b.X-a.X,b.Z-a.Z
 					local t = math.clamp(((c.X-a.X)*dx+(c.Z-a.Z)*dz)/math.max(0.001,dx*dx+dz*dz),0,1)
@@ -56619,8 +56624,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local clear = warnings[1] <= now and warnings[2] <= now and warnings[3] <= now
 					if loot and urgentLoot==urgent then
 						local pos = loot.Position
-						if clear and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
-							and safePath(p,pos,urgent) and safePath(pos,center,urgent) then
+						if clear and insideAnt(pos) and (tracked.tokens[loot] or tracked.tokenlink[loot]) and (loot.Name == true or loot.Parent)
+							and safePath(p,pos) and safePath(pos,center) then
 							if (pos-p).Magnitude < 4 then
 								arrived = arrived or now
 								if now-arrived < 0.14 then return true end
@@ -56642,7 +56647,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						if loot or not onTop or now<scanAt or (motion and motion.PlaybackState==Enum.PlaybackState.Playing) then return false end
 						scanAt=now+0.15
 					end
-					if not safePath(p,p,urgent) then return false end
+					if not safePath(p,p) then return false end
 					local nearest,bestRank,chosen
 					for _, group in ipairs({tracked.tokenlink,tracked.tokens}) do
 						for token in pairs(group) do
@@ -56650,9 +56655,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 								local pos = token.Position
 								local rank = antTokenRank(token,group)
 								local distance = (pos-p).Magnitude
-								if (rank<=2)==urgent and (not bestRank or rank < bestRank or (rank == bestRank and distance < nearest)) and math.abs(pos.Y-(center.Y-height)) <= 7
-									and math.abs(pos.X-center.X) <= field.Size.X/2 and math.abs(pos.Z-center.Z) <= field.Size.Z/2
-									and safePath(p,pos,urgent) and safePath(pos,center,urgent) then
+								if (rank<=2)==urgent and (not bestRank or rank < bestRank or (rank == bestRank and distance < nearest)) and insideAnt(pos)
+									and safePath(p,pos) and safePath(pos,center) then
 									chosen,nearest,bestRank = token,distance,rank
 								end
 							end
@@ -56661,11 +56665,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if not chosen then return false end
 					if motion then motion:Cancel() motion=nil end
 					loot,arrived,urgentLoot=chosen,nil,urgent
-					if floorGoal then antHumanoid:MoveTo(p) end
+					if floorGoal then antHumanoid:Move(Vector3.zero) end
 					platform.CanCollide = false
 					local target = Vector3.new(loot.Position.X,loot.Position.Y+1,loot.Position.Z)
-					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
-					motion = TweenService:Create(antRoot,TweenInfo.new(nearest/speed,Enum.EasingStyle.Linear),
+					local speed = 60
+					motion = TweenService:Create(antRoot,TweenInfo.new((target-p).Magnitude/speed,Enum.EasingStyle.Linear),
 						{CFrame=CFrame.new(target)*antRoot.CFrame.Rotation})
 					motion:Play()
 					return true
@@ -56677,7 +56681,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if warnings[1]>now or warnings[2]>now or warnings[3]>now
 						or not safePath(p,target) or not safePath(target,home)
 						or not safePath(p,home) then
-						if floorGoal then antHumanoid:MoveTo(p) end
+						if floorGoal then antHumanoid:Move(Vector3.zero) end
 						if floorGoal and motion then motion:Cancel() motion=nil end
 						floorGoal,clearSince=nil,nil
 						return false
@@ -56689,7 +56693,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						nextMoveTime=0
 						floorGoal=home
 						platform.CanCollide=false
-					motion=TweenService:Create(antRoot,TweenInfo.new((home-p).Magnitude/95,Enum.EasingStyle.Linear),
+					motion=TweenService:Create(antRoot,TweenInfo.new((home-p).Magnitude/60,Enum.EasingStyle.Linear),
 							{CFrame=CFrame.new(home)*antRoot.CFrame.Rotation})
 						motion:Play()
 						return true
@@ -56705,6 +56709,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					return true
 				end
 				local function antWalk(target)
+					if not insideAnt(target) then return false end
+					if cfg.ant.method=="Walk" then return true end
+					if motion and motion.PlaybackState==Enum.PlaybackState.Playing then return false end
 					if not floorReady or not floorGoal or not platform or state.stop or loot or not antChallenge.Busy.Value then return false end
 					local now=os.clock()
 					local p=antRoot.Position
@@ -56742,7 +56749,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						return false
 					end
 					focus=best
-					if floorGoal then antHumanoid:MoveTo(p) end
+					if floorGoal then antHumanoid:Move(Vector3.zero) end
 					if (floorGoal or loot) and motion then motion:Cancel() motion=nil end
 					floorGoal,loot,arrived,clearSince=nil,nil,nil,nil
 					local x=math.clamp(at.X,center.X-field.Size.X/2+5,center.X+field.Size.X/2-5)
@@ -56753,6 +56760,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					elseif p.Y<center.Y+1 then
 						x,z=p.X,p.Z
 					end
+					x=math.clamp(x,center.X-field.Size.X/2+5,center.X+field.Size.X/2-5)
+					z=math.clamp(z,lanes[1],lanes[3])
 					local goal=Vector3.new(x,center.Y+5,z)
 					platform.CanCollide=p.Y>center.Y+1
 					if motion and motion.PlaybackState==Enum.PlaybackState.Playing then
@@ -56761,7 +56770,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 					airGoal=goal
 					if math.abs(p.X-x)<2 and math.abs(p.Z-z)<2 and p.Y>center.Y+1 and p.Y<center.Y+9 then return true end
-					local speed=math.clamp(tonumber(cfg.vars.tweenspeed) or 6,9,12)*10
+					local speed=60
 					motion=TweenService:Create(antRoot,TweenInfo.new((goal-p).Magnitude/speed,Enum.EasingStyle.Linear),
 						{CFrame=CFrame.new(goal)*antRoot.CFrame.Rotation})
 					motion:Play()
@@ -56779,7 +56788,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						platform.Size = Vector3.new(16, 1, 2*pitch + 10)
 						platform.Position = center
 						platform.Parent = workspace
-						antHumanoid:MoveTo(antRoot.Position)
+						antHumanoid:Move(Vector3.zero)
 						guard = RunService.Heartbeat:Connect(function()
 							if not state or state.stop or not antRoot.Parent or antHumanoid.Health <= 0
 								or not antChallenge.Busy.Value or os.clock()-now3 >= 300
@@ -56806,7 +56815,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if motion and motion.PlaybackState == Enum.PlaybackState.Playing then return end
 					if onTop then return end
 					local goal = Vector3.new(center.X, center.Y + 5, lanes[lane])
-					local speed = math.clamp(tonumber(cfg.vars.tweenspeed) or 6, 9, 12)*10
+					local speed = 60
 					local info = TweenInfo.new((goal-p).Magnitude/speed, Enum.EasingStyle.Linear)
 					motion = TweenService:Create(antRoot, info, {CFrame = CFrame.new(goal) * antRoot.CFrame.Rotation})
 					motion:Play()
@@ -56863,9 +56872,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						end
 					end
 
-					local farmOptions = { loot = true, avoid = avoidMap, antHoney = antHoney, antWalk = cfg.ant.method=="Tween" and antWalk or nil }
+					local farmOptions = { loot = true, avoid = avoidMap, antHoney = antHoney, antWalk = antWalk }
 
-					if not collectTarget(farmOptions) and (not farmOptions.antWalk or floorReady) and (not nextMoveTime or nextMoveTime < os.clock()) then
+					if not collectTarget(farmOptions) and (cfg.ant.method=="Walk" or floorReady) and (not nextMoveTime or nextMoveTime < os.clock()) then
 						local target = randomFieldPosition(farmOptions, true)
 
 						if not target or (farmOptions.antWalk and not antWalk(target)) then
