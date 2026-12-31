@@ -57181,10 +57181,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						local field = fields[name]
 						local rank = name == "RoyalJelly" and 2 or 1
 						local item = { name = name, have = have, need = need, field = field, rank = rank }
-						if name == "MagicBean" then
-							item.problem = "Chờ Magic Bean trong kho"
-							blocked = blocked or item
-						elseif name == "RoyalJelly" then
+						if name == "MagicBean" or name == "RoyalJelly" then
 							item.buy = true
 							target = target or item
 						elseif unlocked(field) then
@@ -57215,10 +57212,62 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 				return job
 			end
+			local function buyBean(job,step)
+				local shared=Viet69Alt
+				local function quote()
+					if shared.order then step.problem="Chờ xác nhận mua nguyên liệu" return end
+					local d=gameApi:Cache()
+					if not d or not d.Eggs or d.BlenderState or not active(job) or shared.tasks[job.source]~=job then return end
+					local check=plan(job,d)
+					if not check.buy or check.name~="MagicBean" or check.have>=check.need then return end
+					local pkg={Category="Eggs",Type="MagicBean",Amount=1}
+					local ok,c=pcall(secureCall,gameApi.ItemPackages.GetCost,pkg,d)
+					step.problem="Chưa xác nhận giá Magic Bean bằng Ticket"
+					if not ok or type(c)~="table" then return end
+					if c[1] then
+						for k in pairs(c) do if k~=1 then return end end
+						c=c[1]
+					end
+					if type(c)~="table" or not (c.Category=="Ticket" or (c.Category=="Eggs" and c.Type=="Ticket")) then return end
+					local price=tonumber(c.Amount)
+					if not price or price<1 or price%1~=0 then return end
+					local cash=tonumber(d.Eggs.Ticket)
+					if not cash or cash-price<200 then
+						step.problem="Chờ "..(200+price).." Ticket · Giữ 200 vé"
+						return
+					end
+					return pkg,price,check.have
+				end
+				local pkg,price=quote()
+				if not pkg then return end
+				local shops=workspace:FindFirstChild("Shops")
+				local pos,label
+				for _,shop in ipairs(shops and shops:GetChildren() or {}) do
+					local items=shop:FindFirstChild("Items")
+					if (items and (items:FindFirstChild("MagicBean") or items:FindFirstChild("Magic Bean"))) or shop.Name:gsub(" ","")=="MagicBeanShop" then
+						local pad=shop:FindFirstChild("Platform",true) or shop:FindFirstChild("Pad",true) or shop:FindFirstChildWhichIsA("BasePart",true)
+						pos,label=locations[shop.Name] or (pad and pad.Position),shop.Name
+						if pos then break end
+					end
+				end
+				if not pos then step.problem="Chưa thấy shop Magic Bean" return end
+				step.problem="Đến shop Magic Bean · Giữ 200 vé"
+				if distanceTo(pos,true)>10 then goTo(pos,label) task.wait(0.4) end
+				pcall(gameApi.CacheUpdate,gameApi)
+				local fresh,cost,have=quote()
+				if not fresh or price~=cost or distanceTo(pos,true)>10 or shared.order or not active(job) then return end
+				local order={item="MagicBean",need=have+1,at=os.clock()}
+				shared.order=order
+				step.problem="Chờ xác nhận mua 1 Magic Bean"
+				local ok,result=pcall(gameApi.Event,gameApi,"ItemPackageEvent","Purchase",fresh)
+				if ok and result==false then order.rejected=true step.problem="Shop từ chối mua Magic Bean" end
+				inventory.time["Magic Bean"]=nil
+				pcall(gameApi.CacheUpdate,gameApi)
+			end
 			local function buyJelly(job, step)
 				local shared = Viet69Alt
 				if shared.order then
-					step.problem = "Chờ xác nhận mua Royal Jelly"
+					step.problem = "Chờ xác nhận mua nguyên liệu"
 					return
 				end
 				local gift = toyUse.altGifted
@@ -57230,7 +57279,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					local data = gameApi:Cache()
 					if not data or not data.Eggs or data.BlenderState or not active(job) or shared.tasks[job.source] ~= job then return end
 					local check = plan(job, data)
-					if not check.buy or check.need ~= step.need or check.have ~= step.have then return end
+					if not check.buy or check.name~="RoyalJelly" or check.need ~= step.need or check.have ~= step.have then return end
 					local amount = check.need - check.have
 					if amount <= 0 or amount % 1 ~= 0 then return end
 					local cost, package = shared.jellyPrice(data,amount)
@@ -57275,21 +57324,25 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 				local order = Viet69Alt.order
 				if order then
-					if (player.Eggs and (player.Eggs.RoyalJelly or 0) >= order.need)
+					if (player.Eggs and (player.Eggs[order.item or "RoyalJelly"] or 0) >= order.need)
 						or (order.rejected and os.clock()-order.at >= 15) then
 						Viet69Alt.order = nil
 					elseif not order.rejected and os.clock() >= (order.refresh or order.at+2) then
 						order.refresh = os.clock()+5
 						pcall(gameApi.CacheUpdate,gameApi)
 						player = gameApi:Cache() or player
-						if player.Eggs and (player.Eggs.RoyalJelly or 0) >= order.need then Viet69Alt.order = nil end
+						if player.Eggs and (player.Eggs[order.item or "RoyalJelly"] or 0) >= order.need then Viet69Alt.order = nil end
 					end
 				end
 				local step = plan(job, player)
 				job.expires = os.clock() + 12
 				job.step = step
 				Viet69Alt.tasks[source] = job
-				if step.buy then buyJelly(job,step) return true end
+				if step.buy then
+					job.field=nil
+					if step.name=="MagicBean" then buyBean(job,step) else buyJelly(job,step) end
+					return true
+				end
 				if step.problem then return true end
 				if step.field then
 					job.field = step.field
