@@ -69045,7 +69045,14 @@ do
 				return missing,pick
 			end
 			local function ready(s)
-				return s.total>=30
+				if s.total<30 then message("Chờ đủ 30 ong") return false end
+				local bags=s.data and s.data.Backpacks
+				if type(bags)~="table" then message("Chờ dữ liệu ba lô") return false end
+				for _,bag in ipairs(bags) do
+					if bag=="Porcelain Port-O-Hive" or bag=="Coconut Canister" then return true end
+				end
+				message("Chờ mua Porcelain Port-O-Hive")
+				return false
 			end
 			local function single(s,allowGifted)
 				local a=s.data.Settings
@@ -69093,7 +69100,7 @@ do
 					message(missing and "Đã hết lô" or "Đã đủ đội hình")
 					return
 				end
-				if not ready(s) then message("Chờ đủ 30 ong") return end
+				if not ready(s) then return end
 				if not b then message("Không còn ong trùng an toàn") return end
 				if not single(s,true) then message("Chờ tắt bộ lọc Auto Jelly trong game") return end
 				local buying=lot.left==0
@@ -72696,7 +72703,7 @@ which bees and get all 3 targets if
 					toyUse.builder.comboUI(controls.alt)
 					local builder=controls.alt.AddFolder("Hive Builder",true)
 					builder.AddSwitch("Duy trì đội hình",nil,"toys","hiveBuild")
-					builder.AddLabel("30 ong · Không cần Amulet · 100M Honey")
+					builder.AddLabel("30 ong · Ba lô sứ trở lên · 100M Honey")
 					builder.AddLabel("Tối đa 1B mỗi đợt · Tính cả Gifted")
 					for _,kind in ipairs(toyUse.builder.kinds) do
 						builder.AddSlider(kind.." Bee",nil,0,10,"toys","keep"..kind)
