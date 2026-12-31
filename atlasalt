@@ -57245,9 +57245,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						step.problem="Chờ "..(200+price).." Ticket · Giữ 200 vé"
 						return
 					end
-					return pkg,price,check.have
+					return pkg,price,check.have,cash,check.need
 				end
-				local pkg,price=quote()
+				local pkg,_,initial,_,goal=quote()
 				if not pkg then return end
 				local shops=workspace:FindFirstChild("Shops")
 				local pos,label
@@ -57263,15 +57263,38 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				step.problem="Đến shop Magic Bean · Giữ 200 vé"
 				if distanceTo(pos,true)>10 then goTo(pos,label) task.wait(0.4) end
 				pcall(gameApi.CacheUpdate,gameApi)
-				local fresh,cost,have=quote()
-				if not fresh or price~=cost or distanceTo(pos,true)>10 or shared.order or not active(job) then return end
-				local order={item="MagicBean",need=have+1,at=os.clock()}
-				shared.order=order
-				step.problem="Chờ xác nhận mua 1 Magic Bean"
-				local ok,result=pcall(gameApi.Event,gameApi,"ItemPackageEvent","Purchase",fresh)
-				if ok and result==false then order.rejected=true step.problem="Shop từ chối mua Magic Bean" end
-				inventory.time["Magic Bean"]=nil
-				pcall(gameApi.CacheUpdate,gameApi)
+				local budget
+				for i=1,goal-initial do
+					job.expires=os.clock()+12
+					local fresh,cost,have,cash,need=quote()
+					if not fresh or have>=goal or distanceTo(pos,true)>10 or shared.order or not active(job) then return end
+					budget=math.min(budget or cash,cash)
+					if budget-cost<200 then step.problem="Giữ 200 vé · Chờ đồng bộ Ticket" return end
+					local order={item="MagicBean",need=have+1,at=os.clock()}
+					shared.order=order
+					step.problem="Mua Magic Bean · "..have.."/"..need
+					local ok,result=pcall(gameApi.Event,gameApi,"ItemPackageEvent","Purchase",fresh)
+					inventory.time["Magic Bean"]=nil
+					if ok and result==false then order.rejected=true step.problem="Shop từ chối mua Magic Bean" return end
+					budget=budget-cost
+					local confirmed=false
+					for attempt=1,10 do
+						task.wait(0.3)
+						if shared.order~=order or not active(job) or shared.tasks[job.source]~=job then return end
+						if attempt==1 or attempt%3==0 then pcall(gameApi.CacheUpdate,gameApi) end
+						local d=gameApi:Cache()
+						local count=d and d.Eggs and tonumber(d.Eggs.MagicBean)
+						if count and count>=order.need then
+							shared.order=nil
+							confirmed=true
+							step.have=count
+							step.problem="Magic Bean · "..count.."/"..need
+							if count>=math.min(goal,need) then return end
+							break
+						end
+					end
+					if not confirmed then step.problem="Chờ xác nhận Magic Bean" return end
+				end
 			end
 			local function buyJelly(job, step)
 				local shared = Viet69Alt
