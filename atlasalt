@@ -57190,7 +57190,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						local field = fields[name]
 						local rank = name == "RoyalJelly" and 2 or 1
 						local item = { name = name, have = have, need = need, field = field, rank = rank }
-						if name == "MagicBean" or name == "RoyalJelly" then
+						if name == "MagicBean" and job.source == "progress" and job.item == "Coconut Canister" then
+							item.problem = "Coconut Canister · Chờ Magic Bean trong kho"
+							blocked = blocked or item
+						elseif name == "MagicBean" or name == "RoyalJelly" then
 							item.buy = true
 							target = target or item
 						elseif unlocked(field) then
