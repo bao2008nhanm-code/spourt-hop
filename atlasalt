@@ -69021,11 +69021,6 @@ do
 				writefile(file,raw)
 				assert(readfile(file)==raw)
 			end
-			function h.active()
-				if not cfg.toys.hiveBuild then return false end
-				local a=restore()
-				return a.pending or a.left>0
-			end
 			local function inspect(s)
 				local locked=h.comboLocks(s)
 				local missing,parts=false,{}
@@ -69049,10 +69044,17 @@ do
 				local bags=s.data and s.data.Backpacks
 				if type(bags)~="table" then message("Chờ dữ liệu ba lô") return false end
 				for _,bag in ipairs(bags) do
-					if bag=="Porcelain Port-O-Hive" or bag=="Coconut Canister" then return true end
+					if bag=="Porcelain Port-O-Hive" then return true end
 				end
 				message("Chờ mua Porcelain Port-O-Hive")
 				return false
+			end
+			function h.active()
+				if not cfg.toys.hiveBuild then return false end
+				local a=restore()
+				if not a.pending and a.left<=0 then return false end
+				local current=snapshot()
+				return current~=nil and ready(current)
 			end
 			local function single(s,allowGifted)
 				local a=s.data.Settings
@@ -72703,7 +72705,7 @@ which bees and get all 3 targets if
 					toyUse.builder.comboUI(controls.alt)
 					local builder=controls.alt.AddFolder("Hive Builder",true)
 					builder.AddSwitch("Duy trì đội hình",nil,"toys","hiveBuild")
-					builder.AddLabel("30 ong · Ba lô sứ trở lên · 100M Honey")
+					builder.AddLabel("30 ong · Ba lô shop Núi · 100M Honey")
 					builder.AddLabel("Tối đa 1B mỗi đợt · Tính cả Gifted")
 					for _,kind in ipairs(toyUse.builder.kinds) do
 						builder.AddSlider(kind.." Bee",nil,0,10,"toys","keep"..kind)
