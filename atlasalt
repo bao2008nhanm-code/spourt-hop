@@ -7366,7 +7366,8 @@ do
 	   if (r.hiveVisits or 0)~=visits and (not ok or not acted) and not job.pending and not job.purchase and not job.unconfirmed and not job.special then
 	    r.cool=r.cool or {}
 	    r.cool[job]=os.clock()+30
-	    logger.warn(name.." · Về tổ chưa thao tác được, chờ 30s")
+	    local why=job==toyUse.altGifted and job.lastHalt
+	    logger.warn(name.." · "..(why or "Về tổ chưa thao tác được")..", chờ 30s")
 	   end
 	   if not ok then error(acted,0) end
 	   return acted
@@ -68751,6 +68752,7 @@ do
 			if g.label then g.label.Text = s end
 		end
 		local function halt(s)
+			g.lastHalt=s
 			g.nextCheck=os.clock()+10
 			status(s)
 		end
@@ -69615,6 +69617,43 @@ do
 			g.starCheck=0
 			return saveLot()
 		end
+		function g.approachHive(pos)
+			local character=localPlayer.Character
+			local function active()
+				return character and character==localPlayer.Character and not state.stop and cfg.autofarm.enabled
+					and cfg.toys.altgifted and getHumanoid().Health>0
+			end
+			for attempt=1,2 do
+				local deadline=os.clock()+9
+				repeat
+					if not active() then return false end
+					local trips=state.trips
+					local f=trips.failures["point:Hive"]
+					if not state.fasttween and (not trips.alive(trips.owner) or trips.owner==coroutine.running())
+						and (distanceTo(pos,true)<=14 or not f or os.clock()>=f.retry) then break end
+					if os.clock()>=deadline then halt("Đang bận di chuyển") return false end
+					task.wait(0.2)
+				until false
+				if distanceTo(pos,true)>14 then
+					local ok,err=pcall(goTo,pos,"Hive",attempt==2)
+					if not ok and err~="return" then error(err,0) end
+					task.wait(0.4)
+				end
+				local walking=false
+				for _=1,20 do
+					if not active() then return false end
+					if not state.fasttween then
+						local d=distanceTo(pos,true)
+						if d<=9 then return true end
+						if d<=14 and not walking then getHumanoid():MoveTo(pos) walking=true end
+					end
+					task.wait(0.1)
+				end
+				if cfg.vars.movement~="Tween" then break end
+			end
+			halt("Chưa tới tổ · Cách "..math.ceil(distanceTo(pos,true)).." studs")
+			return false
+		end
 		function g.doSpecial(p)
 			local a=p.action
 			local buy=a=="BuyTreat" or a=="BuyBasic"
@@ -69671,7 +69710,9 @@ do
 				end
 			end
 			if not pos then return end
-			if distanceTo(pos,true)>9 then goTo(pos,label) task.wait(0.4) end
+			if not buy then
+				if not g.approachHive(pos) then return end
+			elseif distanceTo(pos,true)>9 then goTo(pos,label) task.wait(0.4) end
 			pcall(gameApi.CacheUpdate,gameApi)
 			local v=plan()
 			if not v or v.action~=a or v.pick.pos~=p.pick.pos or v.pick.kind~=p.pick.kind or v.pick.gifted~=p.pick.gifted
@@ -69792,7 +69833,9 @@ do
 				if not spawn then return end
 				pos, label = spawn.Value.Position, "Hive"
 			end
-			if distanceTo(pos,true)>9 then
+			if not buying then
+				if not g.approachHive(pos) then return end
+			elseif distanceTo(pos,true)>9 then
 				status(buying and "Đang đến shop Jelly" or "Đang về tổ · Ô "..p.pick.pos)
 				local moved,err=pcall(goTo,pos,label)
 				if not moved and err~="return" then error(err,0) end
@@ -69953,6 +69996,7 @@ do
 				end
 				g.waitRestore=nil
 			end
+			g.lastHalt=nil
 			g.busy = true
 			g.nextCheck = os.clock()+0.6
 			local ok, result = pcall(function()
