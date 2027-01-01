@@ -1396,7 +1396,8 @@ do
   if type(b)~="table" or type(b.Type)~="string" then return "?" end
   return (b.Type:gsub(" ?Bee$",""))
  end
- function gameApi.guardedRoll(api,remote,x,y,item,...)
+ function gameApi.rollPending(pos) return pending[pos]==true end
+function gameApi.guardedRoll(api,remote,x,y,item,...)
   local pos=x..","..y
   local data=api:Cache()
   local cells=state.hive and state.hive:FindFirstChild("Cells")
@@ -67240,48 +67241,75 @@ do
 					end
 				end
 
-				for k in pairs(honeycomb) do
-					for k2 in pairs(honeycomb[k]) do
-						local beeData = honeycomb[k][k2]
-						local isGifted = false
-						if beeData.Type ~= "Basic" then
-							continue
+				local function tryBasic(k,k2)
+					local x,y=tonumber(k:match("^x(%d+)$")),tonumber(k2:match("^y(%d+)$"))
+					if not x or not y then return false end
+					local pos=x..","..y
+					progression.basicRetry=progression.basicRetry or {}
+					if os.clock()<(progression.basicRetry[pos] or 0) then return false end
+					local function ready()
+						if state.stop or state.fasttween or gameApi.rollPending(pos) then return end
+						local gift=toyUse.altGifted
+						if gift and (gift.busy or gift.pending or gift.unconfirmed or gift.special or gift.lot) then return end
+						if toyUse.builder and toyUse.builder.busy then return end
+						local d=gameApi:Cache()
+						local col=d and d.Honeycomb and d.Honeycomb[k]
+						local b=col and col[k2]
+						if not b or b.Type~="Basic" or b.Gifted or b.Mutation or b.Beequip or b.Mutations or type(b.Traits)~="table" or next(b.Traits) then return end
+						local stock=d.Eggs and tonumber(d.Eggs.RoyalJelly)
+						if not stock or stock<1 or not d.Settings then return end
+						if gift and gift.reserve and cfg.toys.altgifted and stock<=gift.reserve() then return end
+						local cells=state.hive and state.hive:FindFirstChild("Cells")
+						local cell=cells and cells:FindFirstChild("C"..pos)
+						local kind=cell and cell:FindFirstChild("CellType")
+						if not kind or kind.Value~="BasicBee" or cell:FindFirstChild("GiftedCell") or cell:FindFirstChild("MutationCell") then return end
+						if not toyUse.builder or not toyUse.builder.canUse(x,y) then return end
+						return d.Settings,stock
+					end
+					local settings=ready()
+					if not settings then return false end
+					progression.basicRetry[pos]=os.clock()+60
+					local function single(t)
+						return t and not (t.RollToGifted or t.RollToLegendary or t.RollToMythic or t.RollToMutation)
+					end
+					if not single(settings) then
+						for _,key in ipairs({"RollToLegendary","RollToMythic","RollToMutation","RollToGifted"}) do
+							if settings[key] then gameApi:Event("PlayerSettingsEvent",key,false) end
 						end
-
-						for _, trait in ipairs(beeData.Traits) do
-							if trait == "Gifted" then
-								isGifted = true
-								break
-							end
+						for i=1,10 do
+							task.wait(0.15)
+							if i==3 or i==8 then pcall(gameApi.CacheUpdate,gameApi) end
+							if single(ready()) then break end
 						end
-
-						if not isGifted and inventory:Has({ ["Royal Jelly"] = 1 }) then
-							logger.log("Applying royal jelly to cell", k .. ",", k2)
-							gameApi:Event("PlayerSettingsEvent", "RollToLegendary", false)
-							gameApi:Event("PlayerSettingsEvent", "RollToMythic", false)
-							gameApi:Event("PlayerSettingsEvent", "RollToMutation", false)
-							gameApi:Event("PlayerSettingsEvent", "RollToGifted", false)
-
-							if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
-								goTo(localPlayer.SpawnPos.Value.Position, "Hive")
-								task.wait(0.5)
-							end
-
-							local ConstructHiveCellFromEgg, jellyOk, newHoneycomb, discoveredBees, eggUses = gameApi:Event("ConstructHiveCellFromEgg", tonumber(string.sub(k, 2)), tonumber(string.sub(k2, 2)), "RoyalJelly", 1, false)
-
-							if not jellyOk then
-								logger.warn("Failed to use royal jelly")
-								task.wait(1)
-								return
-							end
-
-							gameApi:CacheSet({ "Eggs", "RoyalJelly" }, ConstructHiveCellFromEgg)
-							gameApi:CacheSet("Honeycomb", newHoneycomb)
-							gameApi:CacheSet("DiscoveredBees", discoveredBees)
-							gameApi:CacheSet({ "Totals", "EggUses" }, eggUses)
-							progression.time = nil
+						if not single(ready()) then logger.warn("Basic "..pos.." · Chờ tắt bộ lọc Jelly") return false end
+					end
+					local home=localPlayer.SpawnPos.Value.Position
+					if distanceTo(home,true)>9 then goTo(home,"Hive") task.wait(0.5) end
+					pcall(gameApi.CacheUpdate,gameApi)
+					local check,before=ready()
+					if not single(check) or distanceTo(home,true)>9 then return false end
+					logger.log("Progression · Basic "..pos.." · 1 Royal Jelly")
+					local left,ok,hive,found,uses=gameApi:Event("ConstructHiveCellFromEgg",x,y,"RoyalJelly",1,false)
+					inventory.time["Royal Jelly"]=nil
+					if not ok or type(hive)~="table" or left~=before-1 then
+						progression.basicRetry[pos]=os.clock()+60
+						logger.warn("Basic "..pos.." · Chưa xác nhận Jelly, chờ 60s")
+						pcall(gameApi.CacheUpdate,gameApi)
+						return false
+					end
+					gameApi:CacheSet({"Eggs","RoyalJelly"},left)
+					gameApi:CacheSet("Honeycomb",hive)
+					if found then gameApi:CacheSet("DiscoveredBees",found) end
+					if uses then gameApi:CacheSet({"Totals","EggUses"},uses) end
+					gameApi.hiveAt=nil
+					progression.time=nil
+					return true
+				end
+				for k,col in pairs(honeycomb) do
+					for k2,bee in pairs(col) do
+						if bee.Type=="Basic" and tryBasic(k,k2) then
 							task.wait(0.25)
-							error("return", 0)
+							error("return",0)
 						end
 					end
 				end
@@ -72959,7 +72987,7 @@ which bees and get all 3 targets if
 				giftedFolder.AddLabel("Roll SSA · Mua Jelly từ 20B đến đủ 40 Gifted")
 				giftedFolder.AddSlider("Quay thêm tìm Blue Pollen",nil,0,5,"toys","blueExtra")
 				gift.amuletLabel=giftedFolder.AddLabel("Ưu tiên Blue Pollen · Không quay lại SSA")
-				giftedFolder.AddLabel("Fast SSA V2 · Bronze 300M · Silver 800M")
+				giftedFolder.AddLabel("Fast SSA V2.1 · Bronze 300M · Silver 800M")
 				giftedFolder.AddSwitch("Tự tìm Gifted Basic",nil,"toys","ssaBasic")
 				giftedFolder.AddSwitch("Mua và dùng Star Treat cho Event",nil,"toys","ssaTreat")
 				giftedFolder.AddSlider("Ticket giữ lại khi mua Star Treat",nil,200,5000,"toys","ssaTickets")
