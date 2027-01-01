@@ -7581,8 +7581,12 @@ do
 			if child:FindFirstChild("Gui Attach") then
 				local textLabel = child["Gui Attach"]["Planter Gui"].Bar.TextLabel
 
+				local field=getFieldAt(child.Position)
+				if not field or child.Parent~=workspace.Planters then return end
+				for _,p in ipairs(tracked.planters) do if p.bulb==child then return end end
 				table.insert(tracked.planters, {
-					field = getFieldAt(child.Position).Name,
+					bulb = child,
+					field = field.Name,
 					position = child.Position,
 					name = string.match(textLabel.Text, "(.+)%s%("),
 					puffshrooms = child.PuffshroomSpores,
@@ -7595,15 +7599,8 @@ do
 
 	connections:Add("planters2", workspace.Planters.ChildRemoved:Connect(function(child)
 		if child.Name == "PlanterBulb" then
-			if child:FindFirstChild("Gui Attach") then
-				local planterName = string.match(child["Gui Attach"]["Planter Gui"].Bar.TextLabel.Text, "(.+)%s%(")
-
-				for i, planter in ipairs(tracked.planters) do
-					if planter.name == planterName then
-						table.remove(tracked.planters, i)
-						break
-					end
-				end
+			for i=#tracked.planters,1,-1 do
+				if tracked.planters[i].bulb==child then table.remove(tracked.planters,i) end
 			end
 		end
 	end))
@@ -7615,6 +7612,7 @@ do
 
 			if field then
 				table.insert(tracked.planters, {
+					bulb = child,
 					field = field.Name,
 					position = child.Position,
 					name = string.match(textLabel.Text, "(.+)%s%("),
@@ -9365,26 +9363,33 @@ do
 				input.pressKey(Enum.KeyCode.LeftShift)
 			end
 
-			if cfg.vars.movement ~= "Tween" then
-				travelTo(position + Vector3.new(0, 0, currentFieldName == "Coconut Field" and -10 or 0), currentFieldName)
-			else
-				tweenTo(position + Vector3.new(0, (currentFieldName == "Coconut Field" or currentFieldName == "Stump Field") and 16 or 9, currentFieldName == "Coconut Field" and -10 or 0))
+			local destination, name, point = currentField, currentFieldName, position
+			local character=localPlayer.Character
+			local function valid()
+				return not state.stop and not state.fasttween and currentField==destination
+					and character==localPlayer.Character and getHumanoid().Health>0
 			end
-
-			local destination=currentField
-			local settleUntil=os.clock()+1.2
-			while not state.stop and destination==currentField and getFieldAt(getRootPart().Position)==nil and os.clock()<settleUntil do
-				task.wait(0.1)
+			for attempt=1,2 do
+				if not valid() then state.stopface=nil error("return",0) end
+				if cfg.vars.movement ~= "Tween" then
+					travelTo(point + Vector3.new(0,0,name=="Coconut Field" and -10 or 0),name)
+				else
+					local height=(name=="Coconut Field" or name=="Stump Field") and 16 or 9
+					tweenTo(point + Vector3.new(0,height,name=="Coconut Field" and -10 or 0))
+				end
+				local untilAt=os.clock()+1.2
+				repeat
+					if not valid() then state.stopface=nil error("return",0) end
+					if getFieldAt(getRootPart().Position)==destination then state.stopface=nil return end
+					task.wait(0.1)
+				until os.clock()>=untilAt
 			end
-			if state.stop or destination~=currentField then state.stopface=nil error("return",0) end
-			if getFieldAt(getRootPart().Position) ~= currentField then
-				local field = getFieldAt(getRootPart().Position)
-				logger.warn("Failed to move to", currentFieldName)
-				logger.warn("Player field", field and field.Name or "nil")
-				error("return", 0)
-			else
-				state.stopface = nil
-			end
+			state.stopface=nil
+			if not valid() then error("return",0) end
+			local field=getFieldAt(getRootPart().Position)
+			if field==destination then return end
+			logger.warn("Failed to move to",name,"after 2 attempts · Player field",field and field.Name or "nil")
+			error("return",0)
 		end
 	end
 	do
@@ -54984,47 +54989,50 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		local function harvestPlanter(planterData)
+			local bulb=planterData.bulb
+			local function present()
+				return bulb and bulb.Parent==workspace.Planters and findPlanter(planterData.name)==planterData
+			end
+			if not present() or os.clock()<(planterData.retryAt or 0) then return false end
+			planterData.retryAt=os.clock()+45
+			local function failed(reason)
+				planterData.retryAt=os.clock()+45
+				logger.warn(planterData.name,reason,"· Thử lại sau 45s")
+				return false
+			end
 			reportStatus(3)
 			logger.log("Harvesting", planterData.name, "in", planterData.field)
 			setField(planterData.field)
 			goToField()
-			walkTo(planterData.position, true, 5)
-			local planterTypes, actorID = secureCall(require(ReplicatedStorage.PlanterTypes).GetTypes)
-
-			for _, localPlanter in pairs(debug.getupvalue(gameApi.LocalPlanters, 1)) do
-				if localPlanter.IsMine then
-					if planterTypes[localPlanter.Type].DisplayName == planterData.name then
-						actorID = localPlanter.ActorID
-						break
-					end
+			local function ready()
+				return not state.stop and not state.fasttween and getHumanoid().Health>0
+					and currentFieldName==planterData.field and getFieldAt(getRootPart().Position)==currentField
+			end
+			if not ready() or not present() then return false end
+			walkTo(bulb.Position,true,4)
+			if not ready() or not present() then return false end
+			if distanceTo(bulb.Position,true)>5 then return failed("Chưa tới sát chậu") end
+			local types=secureCall(require(ReplicatedStorage.PlanterTypes).GetTypes)
+			local actorID
+			for _,p in pairs(debug.getupvalue(gameApi.LocalPlanters,1)) do
+				local info=types[p.Type]
+				if p.IsMine and info and info.DisplayName==planterData.name then
+					if actorID then return failed("Có nhiều chậu trùng tên") end
+					actorID=p.ActorID
 				end
 			end
-
-			if not actorID then
-				logger.warn("Failed to find planter ID for", planterData.name)
-				error("return", 0)
-			end
-
-			for i = 1, 2 do
-				if findPlanter(planterData.name) then
-					input:pressActivateButton()
-					gameApi:Event("PlanterModelCollect", actorID)
-					local now = os.clock()
-
-					while not (not findPlanter(planterData.name) or not (os.clock() - now < 2)) do
-						RunService.Heartbeat:Wait()
-					end
-				end
-			end
-
-			if findPlanter(planterData.name) then
-				logger.warn("Failed to harvest", planterData.name)
-				error("return", 0)
-			end
+			if not actorID then return failed("Chưa đọc được ID chậu") end
+			if not ready() or not present() or distanceTo(bulb.Position,true)>5 then return false end
+			gameApi:Event("PlanterModelCollect",actorID)
+			local deadline=os.clock()+6
+			while present() and os.clock()<deadline and not state.stop do task.wait(0.15) end
+			if state.stop then return false end
+			if present() then return failed("Chưa xác nhận thu hoạch") end
 
 			local stats = discord.stats
 			stats["Total Planters"] = stats["Total Planters"] + 1
 			farmFor({ loot = true }, planterData.name == "The Planter Of Plenty" and 50 or 40, 4)
+			return true
 		end
 
 		local function plantMonthly(planterName, fieldName, suffix)
@@ -55165,6 +55173,9 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 		planterRewards = function()
 			local busyPlanters = {}
+			for _,p in ipairs(tracked.planters) do
+				if os.clock()<(p.retryAt or 0) then busyPlanters[p.name]=true end
+			end
 			local lastcycle = nil
 
 			if not (not cfg.planters.rewards.enabled or cfg.planters.rewards.smoothie) then
@@ -55375,9 +55386,12 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 								planterInfo.timers[waxType] = {}
 							end
 
-							planterInfo.timers[waxType][trackedPlanter.name] = os.time()
-							writefile("atlasplanters-" .. localPlayer.Name .. ".json", HttpService:JSONEncode(planterInfo.timers))
-							harvestPlanter(trackedPlanter)
+							if harvestPlanter(trackedPlanter) then
+								planterInfo.timers[waxType][trackedPlanter.name] = os.time()
+								writefile("atlasplanters-" .. localPlayer.Name .. ".json", HttpService:JSONEncode(planterInfo.timers))
+							else
+								busyPlanters[trackedPlanter.name]=true
+							end
 						end
 					end
 				end
@@ -55481,7 +55495,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 											busyPlanters[planter.name] = true
 										end
 									else
-										harvestPlanter(planter)
+										if not harvestPlanter(planter) then busyPlanters[planter.name]=true end
 									end
 								end
 							end
@@ -55491,7 +55505,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 									if planter.percent.Value ~= 1 then
 										busyPlanters[planter.name] = true
 									else
-										harvestPlanter(planter)
+										if not harvestPlanter(planter) then busyPlanters[planter.name]=true end
 									end
 								end
 							end
@@ -55516,12 +55530,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 
-						if nectarType then
+						if harvestPlanter(currentPlanter) and nectarType then
 							nectar[nectarType .. "lastfield"] = currentPlanter.field
 							saveConfig()
 						end
-
-						harvestPlanter(currentPlanter)
 					end
 				end
 			end
@@ -55557,9 +55569,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						local planterData = findPlanter(slotCfg.planter)
 
 						if not (not planterData or not (not busyPlanters[planterData.name] and (not slotCfg.ignoresmoking or not planterData.puffshrooms.Enabled) and not ((slotCfg.planter == "Ticket Planter" or slotCfg.planter == "Sticker Planter" or slotCfg.planter == "Festive Planter") and planterData.percent.Value ~= 1 or not (planterData.percent.Value == 1 or not ((not slotCfg.harvestatpercentage or not (slotCfg.harvestat <= planterData.percent.Value * 100)) and (not slotCfg.harvestaftertime or not planterInfo[slotCfg.planter] or not (slotCfg.timetoharvest <= planterData.percent.Value * planterInfo[slotCfg.planter]))))))) then
-							cfg.planters.manual["planter" .. i].lastfield = planterData.field
-							saveConfig()
-							harvestPlanter(planterData)
+							if harvestPlanter(planterData) then
+								cfg.planters.manual["planter" .. i].lastfield = planterData.field
+								saveConfig()
+							end
 						end
 					end
 				end
