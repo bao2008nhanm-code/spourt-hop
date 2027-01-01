@@ -1386,6 +1386,45 @@ gameApi.CacheSet = function(api, ...)
 	return secureCall(api.ClientStatCache.Set, nil, ...)
 end
 
+do
+ local safe, pending = {Basic=true}, {}
+ for k in string.gmatch("Bomber Brave Bumble Cool Hasty Looker Rad Rascal Stubborn Bubble Bucko Commander Demo Exhausted Fire Frosty Honey Rage Riley Shocked Baby Carpenter Demon Diamond Lion Music Ninja Shy","%a+") do safe[k]=true end
+ local function kind(h,x,y)
+  local col=h and h["x"..x]
+  local b=col and col["y"..y]
+  if not b then return "" end
+  if type(b)~="table" or type(b.Type)~="string" then return "?" end
+  return (b.Type:gsub(" ?Bee$",""))
+ end
+ function gameApi.guardedRoll(api,remote,x,y,item,...)
+  local pos=x..","..y
+  local data=api:Cache()
+  local cells=state.hive and state.hive:FindFirstChild("Cells")
+  local cell=cells and cells:FindFirstChild("C"..pos)
+  local value=cell and cell:FindFirstChild("CellType")
+  if not data or not data.Honeycomb or not value or pending[pos] then return nil,false end
+  local k=kind(data.Honeycomb,x,y)
+  if k=="" or k=="Empty" then
+   if item~="Basic" or (value.Value~="" and value.Value~="Empty" and value.Value~="EmptyBee") then return nil,false end
+  elseif not safe[k] or value.Value~=k.."Bee" then return nil,false end
+  if item=="RoyalJelly" then
+   local s=data.Settings
+   if not s or s.RollToGifted or s.RollToLegendary or s.RollToMutation or s.RollToMythic then return nil,false end
+  end
+  pending[pos]=true
+  local ret=table.pack(pcall(remote.InvokeServer,remote,x,y,item,...))
+  if ret[1] and ret[3] and type(ret[4])=="table" then
+   local nextKind=kind(ret[4],x,y)
+   if nextKind~="" and nextKind~="?" and nextKind~="Empty" then
+    api:CacheSet("Honeycomb",ret[4])
+    pending[pos]=nil
+   end
+  elseif ret[1] and ret[3]==false then pending[pos]=nil end
+  if pending[pos] then logger.warn("Chưa xác nhận kết quả, khóa ô "..pos.." trong phiên này") end
+  if not ret[1] then error(ret[2],0) end
+  return table.unpack(ret,2,ret.n)
+ end
+end
 gameApi.Event = function(api, eventName, ...)
 	if eventName=="ConstructHiveCellFromEgg" and cfg.toys.hiveBuild and toyUse.builder then
 		local x,y,item=...
@@ -1419,9 +1458,9 @@ gameApi.Event = function(api, eventName, ...)
 		end
 		if eventName=="ConstructHiveCellFromEgg" then
 		 local item=select(3,...)
-		 if item=="RoyalJelly" or item=="Basic" then
+			if item=="RoyalJelly" or item=="Basic" or item=="StarJelly" or item=="Star" or item=="StarEgg" then
 		  api.lastBeePopup=nil
-		  return afterRoll(remote:InvokeServer(...))
+				return afterRoll(api:guardedRoll(remote,...))
 		 end
 		end
 		return remote:InvokeServer(...)
@@ -7337,15 +7376,19 @@ do
 	  if batch then
 	   local i=batch.index
 	   local job=jobs[i]
-	   if enabled(i) and now<batch.deadline and batch.character==localPlayer.Character then
+			if enabled(i) and now<batch.deadline and batch.character==localPlayer.Character and (job.nextCheck or 0)<=now+3 then
 	    if now<(job.nextCheck or 0) then task.wait(.1) return true end
 	    if step(job,titles[i]) then
 	     batch.deadline=math.min(batch.maxEnd or batch.deadline,os.clock()+(i==3 and 45 or 18))
 	     return true
 	    end
-	    if job.purchase or job.pending then return true end
+				if (job.purchase or job.pending) and (job.nextCheck or 0)<=os.clock()+3 then task.wait(.1) return true end
 	   end
-	   r.batch=nil
+			if now>=batch.deadline or job.pending or job.purchase then
+			 r.cool=r.cool or {}
+			 r.cool[job]=os.clock()+25
+			end
+			r.batch=nil
 				r.cursor=i%4+1
 			if cfg.toys.comboAuto and toyUse.comboJob then toyUse.comboJob.nextCheck=0 end
 			-- Check the other hive tasks before resuming field farming.
@@ -59288,6 +59331,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		end
 
 		shouldConvert = function(v124, v125)
+			if os.clock()<(state.convertRetryAt or 0) then return false end
 			local bagFill = bagPercent()
 
 			if not (not v124 or not cfg.convert.convertHoney or not (not buffs.FestiveBlessing and not not (cfg.convert.convertHoneyAt <= bagFill))) then
@@ -59833,7 +59877,37 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				logger.log("Converting hive balloon")
 			end
 
+			local stats=localPlayer.CoreStats
+			local pollen,honey,progress=stats.Pollen.Value,stats.Honey.Value,os.clock()
+			local function pauseConvert()
+			 state.convertFails=0
+			 state.convertRetryAt=os.clock()+25
+			 if state.trips and state.trips.phase=="convert" then state.trips.hold=nil end
+			 logger.warn("Chưa chuyển được mật, trả quyền cho Autofarm trong 25 giây")
+			end
+			local function button()
+			 local text=input:pressActivateButton()
+			 if type(text)~="string" then return text end
+			 local s=text:lower()
+			 if s:find("mật ong",1,true) then
+			  if s:find("dừng",1,true) or s:find("ngừng",1,true) or s:find("Đừng",1,true) then return "Stop Making Honey" end
+			  if s:find("phấn hoa",1,true) then return "To Make Honey, Collect Pollen From Flower Fields" end
+			 end
+			 return text
+			end
+			local function running()
+			 return stats.Pollen.Value<pollen or button()=="Stop Making Honey"
+			end
 			while not (not cfg.convert.convertHoney and not cfg.convert.convertHiveBalloon or not shouldConvert(nil, true)) do
+			 local p,h=stats.Pollen.Value,stats.Honey.Value
+			 if p<pollen or (p==0 and h>honey and state.balloonConvertActive()) then
+			  progress=os.clock()
+			  state.convertFails=0
+			 elseif os.clock()-progress>=45 then
+			  pauseConvert()
+			  return
+			 end
+			 pollen,honey=p,h
 				if not RunService.Heartbeat:Wait() then
 					break
 				end
@@ -59875,7 +59949,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 
 					reportStatus(2)
-					local activateResult = input:pressActivateButton()
+					local activateResult = button()
 
 					if activateResult == "To Make Honey, Collect Pollen From Flower Fields" then
 						v124 = true
@@ -59883,7 +59957,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							state.balloonSess.active = false
 							logger.log("Túi trống, game không cho convert balloon: đi farm, đầy túi mới convert balloon tiếp")
 						end
-					elseif activateResult == "Stop Making Honey" then
+					elseif stats.Pollen.Value<pollen or activateResult == "Stop Making Honey" then
 						if cfg.convert.festivegift then
 							for k in pairs(tracked.tokens) do
 								if not ((k.Name ~= true or k.Icon ~= "rbxassetid://2652424740") and (k.Name == true or k.FrontDecal.Texture ~= "rbxassetid://2652424740") or not ((localPlayer.SpawnPos.Value.Position - k.Position).magnitude < 25)) then
@@ -59908,40 +59982,37 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							state.hive = hc.Value
 						end
 						local platform = state.hive and state.hive:FindFirstChild("Platform")
-						if platform and platform.Value then
+						if platform and platform:IsA("ObjectValue") and platform.Value then
 							pcall(secureCall, gameApi.Hives, localPlayer, platform.Value)
 						end
 						local now = os.clock()
 
-						while not (input:pressActivateButton() == "Stop Making Honey" or not (os.clock() - now < 2)) do
+						while not (running() or not (os.clock() - now < 2)) do
 							RunService.Heartbeat:Wait()
 						end
 
-						if input:pressActivateButton() ~= "Stop Making Honey" then
+						if not running() then
 							input:pressActivateButton(true)
 							now = os.clock()
-							while not (input:pressActivateButton() == "Stop Making Honey" or not (os.clock() - now < 2)) do
+							while not (running() or not (os.clock() - now < 2)) do
 								RunService.Heartbeat:Wait()
 							end
 						end
 
-						if input:pressActivateButton() ~= "Stop Making Honey" then
+						if not running() then
 							state.convertFails = (state.convertFails or 0) + 1
 							logger.warn("Failed to press convert button (" .. state.convertFails .. "/3)")
 							logger.warn("Debug:", input:pressActivateButton())
 							if state.convertFails >= 3 then
-								state.convertFails = 0
-								logger.warn("Bấm convert lỗi 3 lần liền, reset nhân vật để về lại tổ")
-								getHumanoid().Health = 0
-								localPlayer.CharacterAdded:Wait()
-								task.wait(1)
+								pauseConvert()
+								return
 							end
 						else
 							state.convertFails = 0
 						end
 					end
 				end)
-
+				if os.clock()<(state.convertRetryAt or 0) then return end
 				if not ok2 and not (result == "return" or string.find(result, "invalid key to 'next'", 1, true)) then
 					task.wait()
 					logger.warn(result)
@@ -69164,6 +69235,7 @@ do
 				local s=snapshot()
 				if not s then return false end
 				local b=s.slots[x..","..y]
+				if b and b.k~="Basic" and not allowed[b.k] then return false end
 				local locked=h.comboLocks(s)
 				if not locked or locked[x..","..y] then return false end
 				if b and b.gift and (kept[b.pos] or (s.gift[b.k] or 0)<=1) then return false end
@@ -69695,26 +69767,12 @@ do
 			end
 			local t=fresh.data.Settings
 			if not t or t.RollToLegendary or t.RollToMutation or t.RollToMythic then halt("Chờ tắt bộ lọc Jelly khác") return end
-			local single=reserve>0
+			local single=true -- Kiểm tra từng lượt, giữ cả Mythic thường
 			if single and t.RollToGifted then
 				g.reenableGifted=true
 				if not mode(false) then halt("Chờ tắt Require Gifted") return end
 				fresh=syncPick()
 				if not fresh or fresh.data.Settings.RollToGifted then return end
-			elseif not single and not t.RollToGifted then
-				status("Đang bật Require Gifted")
-				g.restoreGifted=true
-				if not mode(true) then
-					g.nextCheck=os.clock()+8
-					status("Chưa xác nhận Require Gifted · Chưa roll")
-					return
-				end
-				local check=syncPick()
-				if not check or not check.data.Settings or not check.data.Settings.RollToGifted then
-					halt("Chưa đồng bộ ô ong hoặc Require Gifted · Chưa roll")
-					return
-				end
-				fresh=check
 			end
 			local b = fresh.pick
 			if g.reserve()~=reserve or not g.lot or g.lot.used>=g.lot.amount or fresh.stock<=g.lot.reserve or not cfg.toys.altgifted or state.stop then return end
