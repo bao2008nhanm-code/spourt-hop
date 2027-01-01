@@ -9371,6 +9371,12 @@ do
 				tweenTo(position + Vector3.new(0, (currentFieldName == "Coconut Field" or currentFieldName == "Stump Field") and 16 or 9, currentFieldName == "Coconut Field" and -10 or 0))
 			end
 
+			local destination=currentField
+			local settleUntil=os.clock()+1.2
+			while not state.stop and destination==currentField and getFieldAt(getRootPart().Position)==nil and os.clock()<settleUntil do
+				task.wait(0.1)
+			end
+			if state.stop or destination~=currentField then state.stopface=nil error("return",0) end
 			if getFieldAt(getRootPart().Position) ~= currentField then
 				local field = getFieldAt(getRootPart().Position)
 				logger.warn("Failed to move to", currentFieldName)
@@ -56494,7 +56500,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				state.trips.smartField=nil
 				antStatus("Đang đến máy Ant Challenge")
 				reportStatus(3, "Ant Field")
-				logger.log("Doing Ant Challenge")
+				logger.log("Ant Challenge · Đang đến máy")
 
 				if not (not cfg.combat.demonmask or not cfg.combat.dmwhitelist or not cfg.combat.dmwhitelist["Ant Challenge"]) then
 					if not localPlayer.Character:FindFirstChild("Demon Mask") then
@@ -56502,28 +56508,49 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					end
 				end
 
-				local ok = pcall(goTo, antChallenge.Platform.Position, "Ant Challenge")
-				if not ok or distanceTo(antChallenge.Platform.Position,true) > 12 then
-					antStatus("Chưa đến máy · Thử lại sau 5 giây")
-					toyUse.antRetry = os.clock()+5
-					return
-				end
-				task.wait(0.5)
-				if not canStartAnt() or state.stop or (auto and not cfg.ant.enabled) then return end
-				if antChallenge.Busy.Value then antStatus("Đấu trường đang bận") return end
-				antStatus("Đang kích hoạt Ant Challenge")
-				toyUse.antRetry = os.clock()+20
-				secureCall(gameApi.Toys, localPlayer, antChallenge)
-				local now = os.clock()
 				local field
-				repeat
-					RunService.Heartbeat:Wait()
-					field = getFieldAt(getRootPart().Position)
-					if field and field.Name == "Ant Field" and antChallenge.Busy.Value then break end
-				until os.clock()-now >= 8 or state.stop
-				if state.stop or not field or field.Name ~= "Ant Field" or not antChallenge.Busy.Value then
-					antStatus("Chưa xác nhận vào sân · Kiểm tra Ant Pass")
-					return
+				do
+					local pad=antChallenge.Platform.Position
+					local character=localPlayer.Character
+					local function stopped()
+						return state.stop or not character or localPlayer.Character~=character
+							or (auto and not cfg.ant.enabled) or getHumanoid().Health<=0
+					end
+					local function deferAnt(reason)
+						toyUse.antRetry=os.clock()+60
+						antStatus(reason.." · Thử lại sau 60s")
+						logger.warn("Ant Challenge · "..reason)
+						return true
+					end
+					toyUse.antRetry=os.clock()+60
+					local ok=pcall(goTo,pad,"Ant Challenge")
+					if stopped() then return true end
+					if distanceTo(pad,true)>14 or state.fasttween then
+						return deferAnt(ok and "Chưa tới máy" or "Di chuyển bị ngắt")
+					end
+					getHumanoid():MoveTo(pad)
+					local deadline=os.clock()+3
+					repeat
+						task.wait(0.15)
+						if stopped() then return true end
+					until distanceTo(pad)<=6 or os.clock()>=deadline
+					if distanceTo(pad)>6 or state.fasttween then return deferAnt("Chưa đứng sát máy") end
+					if not canStartAnt() or stopped() then return true end
+					if antChallenge.Busy.Value then return deferAnt("Máy đang bận") end
+					antStatus("Chờ xác nhận vào sân Ant")
+					local sent=pcall(secureCall,gameApi.Toys,localPlayer,antChallenge)
+					deadline=os.clock()+15
+					repeat
+						task.wait(0.15)
+						if stopped() then return true end
+						field=getFieldAt(getRootPart().Position)
+						if field and field.Name=="Ant Field" and antChallenge.Busy.Value then break end
+					until os.clock()>=deadline
+					if not field or field.Name~="Ant Field" or not antChallenge.Busy.Value then
+						if not sent then return deferAnt("Lỗi kích hoạt máy") end
+						return deferAnt(antChallenge.Busy.Value and "Máy bận nhưng chưa nhận diện Ant Field" or "Máy chưa bắt đầu · Kiểm tra Ant Pass")
+					end
+					logger.log("Ant Challenge · Đã xác nhận vào sân")
 				end
 				antStatus("Đang đánh kiến · " .. cfg.ant.method)
 				setField("Ant Field")
