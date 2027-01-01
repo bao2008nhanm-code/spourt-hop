@@ -55036,31 +55036,43 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return true
 		end
 
+		local plantRetry={}
 		local function plantMonthly(planterName, fieldName, suffix)
-			local ok = not inventory.time[planterName]
-
-			if not ok then
-				local plantedTime = inventory.time[planterName]
-				ok = not not (os.clock() - plantedTime > 30)
+			if not planterName or not fieldName or state.stop then return false end
+			local function available()
+				for _,p in ipairs(tracked.planters) do
+					if p.name==planterName or p.field==fieldName then return false end
+				end
+				return true
 			end
-
-			if ok then
-				reportStatus(3)
-				logger.log("Planting", planterName, "in", fieldName, suffix and "(" .. suffix .. ")" or "")
-				setField(fieldName)
-				goToField()
-				walkTo(position, true)
-
-				if inventory:Use(planterName) then
-					local now = os.clock()
-
-					while not findPlanter(planterName) and os.clock() - now < 2 do
-						RunService.Heartbeat:Wait()
-					end
-
+			local now=os.clock()
+			if now<(plantRetry[planterName] or 0) or now-(inventory.time[planterName] or -math.huge)<=30 or not available() then return false end
+			plantRetry[planterName]=now+45
+			reportStatus(3)
+			logger.log("Planting", planterName, "in", fieldName, suffix and "(" .. suffix .. ")" or "")
+			setField(fieldName)
+			goToField()
+			local function ready()
+				return not state.stop and not state.fasttween and getHumanoid().Health>0
+					and currentFieldName==fieldName and currentField and getFieldAt(getRootPart().Position)==currentField
+			end
+			if not ready() then return false end
+			walkTo(position,true)
+			if not ready() or not available() then return false end
+			plantRetry[planterName]=os.clock()+45
+			if not inventory:Use(planterName) then return false end
+			local deadline=os.clock()+6
+			repeat
+				if state.stop then return false end
+				local p=findPlanter(planterName)
+				if p and p.field==fieldName and p.bulb and p.bulb.Parent==workspace.Planters then
+					plantRetry[planterName]=nil
 					return true
 				end
-			end
+				task.wait(0.2)
+			until os.clock()>=deadline
+			logger.warn("Chưa xác nhận đặt",planterName,"ở",fieldName)
+			return false
 		end
 
 		local function pickPlanterField(candidateFields, planterName)
