@@ -765,7 +765,7 @@ local cfg = {
 		stopBlackDiamond = false,
 		althq = false,
 		altgifted = false,
-		rollSSA = false, giftStar = true, ssaBasic=true, ssaTreat=true, ssaEgg=true, ssaTickets=200, ssaJelly=0,
+		ssaBuyJelly = false, giftStar = true, ssaBasic=true, ssaTreat=true, ssaEgg=true, ssaTickets=200, ssaJelly=0,
 		blueExtra = 1,
 		altglue = false,
 		altvic = false,
@@ -1562,7 +1562,7 @@ end
 	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
 	do
 		local configStore = { customKeys = { toys = {} } }
-		for _, key in ipairs({ "comboAuto","comboWatch","hiveBuild","keepMusic","keepBaby","keepCarpenter","keepBubble","autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "stopPolar200", "stopPandaStar", "stopBrownDiamond", "stopBlackDiamond", "althq", "altgifted", "rollSSA", "ssaBasic","ssaTreat","ssaEgg","ssaTickets","ssaJelly","altglue", "altvic", "altstingertarget" }) do
+		for _, key in ipairs({ "comboAuto","comboWatch","hiveBuild","keepMusic","keepBaby","keepCarpenter","keepBubble","autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "stopPolar200", "stopPandaStar", "stopBrownDiamond", "stopBlackDiamond", "althq", "altgifted", "ssaBuyJelly", "ssaBasic","ssaTreat","ssaEgg","ssaTickets","ssaJelly","altglue", "altvic", "altstingertarget" }) do
 			configStore.customKeys.toys[key] = cfg.toys[key]
 		end
 
@@ -44902,8 +44902,7 @@ do
 						return
 					end
 				end
-				if not bestRank or (bestRank<=equippedRank and not (bestRank==5 and cfg.toys.rollSSA)) then return end
-				if not cfg.toys.giftStar and not (cfg.toys.rollSSA and bestRank==5) then return end
+				if not bestRank or bestRank<=equippedRank then return end
 			end
 			if not bestRank then
 				return
@@ -44911,8 +44910,6 @@ do
 
 			local tierName = tiers[bestRank]
 			local amuletTitle = tierName .. " Star Amulet"
-			local rollSSA=autoBlue and tierName=="Supreme" and cfg.toys.rollSSA==true
-			if tierName=="Supreme" and cfg.toys.altgifted and cfg.toys.rollSSA and not autoBlue then return end
 			local wantedPassives = {}
 
 			if tierName == "Supreme" and type(cfg.toys.progpassive) == "table" then
@@ -44923,15 +44920,7 @@ do
 				end
 			end
 
-			if rollSSA and #wantedPassives==0 then wantedPassives[1]="Pop Star" end
 			local function hasWantedPassive(passives)
-				if rollSSA then
-					for _,wanted in ipairs(wantedPassives) do
-						for passive in pairs(passives) do
-							if tostring(passive):lower():gsub("%W","")==wanted:lower():gsub("%W","") then return wanted end
-						end
-					end
-				end
 				for _, wanted in ipairs(wantedPassives) do
 					if passives[wanted] then
 						return wanted
@@ -44941,7 +44930,7 @@ do
 
 			local mode
 
-			if autoBlue and not rollSSA then
+			if autoBlue then
 				mode="upgrade"
 			elseif tierName == "Supreme" then
 				if #wantedPassives == 0 then
@@ -44978,11 +44967,6 @@ do
 			local price=generator:FindFirstChild("CostAmount")
 			local cost=price and tonumber(price.Value)
 			if not cost or cost<=0 then setStatus("Chưa đọc được giá "..tierName) return end
-			if rollSSA then
-				if giftedCount<40 then setStatus("Roll SSA · Chờ 40 Gifted") return end
-				if localPlayer.CoreStats.Honey.Value<math.max(20e9,cost) then setStatus("Roll SSA · Chờ 20B Honey") return end
-				if state.ssaPending then setStatus("Roll SSA · Chờ xác nhận, tắt rồi bật để thử lại") return end
-			end
 			if autoBlue and localPlayer.CoreStats.Honey.Value<cost then
 				setStatus(tierName.." · Thiếu "..formatNumber(cost-localPlayer.CoreStats.Honey.Value).." Honey")
 				return
@@ -45046,14 +45030,7 @@ do
 					RunService.Heartbeat:Wait()
 				end
 
-				if autoBlue and (not cfg.toys.altgifted or not (cfg.toys.giftStar or rollSSA) or state.stop or rewardsPopUp.Visible or localPlayer.CoreStats.Honey.Value<cost) then return end
-				if rollSSA then
-					if not cfg.toys.rollSSA or not cfg.autofarm.enabled or state.stop or state.fasttween or state.ssaPending
-						or rewardsPopUp.Visible or localPlayer.PlayerGui.ScreenGui.QuestionBox.Visible
-						or distanceTo(generator.Platform.Position,true)>10 or localPlayer.CoreStats.Honey.Value<math.max(20e9,cost)
-						or tonumber(price.Value)~=cost then return end
-					state.ssaPending=true
-				end
+				if autoBlue and (not cfg.toys.altgifted or not cfg.toys.giftStar or state.stop or rewardsPopUp.Visible or localPlayer.CoreStats.Honey.Value<cost) then return end
 				if autoBlue and mode=="upgrade" then
 					state.bluePending=amuletTitle
 					state.bluePendingAt=os.clock()
@@ -45073,25 +45050,6 @@ do
 
 				task.wait(0.5)
 				return rewardsPopUp.Visible and string.find(rewardsPopUp.AmuletFrame.Title.Text, "Star Amulet", 1, true) ~= nil
-			end
-			if rollSSA then
-				if rewardsPopUp.Visible or localPlayer.PlayerGui.ScreenGui.QuestionBox.Visible then return end
-				setStatus("Roll SSA · "..table.concat(wantedPassives," / "))
-				if not generateOnce() or not rewardsPopUp.AmuletFrame.Title.Text:find(amuletTitle,1,true) then return true end
-				local passives=popupPassives()
-				local found=hasWantedPassive(passives)
-				if not next(passives) then setStatus("SSA · Kiểm tra passive thủ công") return true end
-				if not cfg.toys.rollSSA or state.stop then return true end
-				closePopup(found~=nil or equippedRank<5)
-				if rewardsPopUp.Visible or localPlayer.PlayerGui.ScreenGui.QuestionBox.Visible then return true end
-				pcall(gameApi.CacheUpdate,gameApi)
-				if found then
-					setStatus("SSA · Đã chọn "..found.." · Dừng roll")
-				else
-					state.ssaPending=nil
-					setStatus("SSA · Chưa ra "..table.concat(wantedPassives," / "))
-				end
-				return true
 			end
 			if autoBlue then
 				local function blue()
@@ -68784,7 +68742,7 @@ do
 			local wait=g.discovery
 			if wait and seen>wait.seen then g.discovery=nil g.starCheck=0 end
 			local prefix = name .. " · " .. seen .. "/" .. req.Value .. " Gifted"
-			if seen >= req.Value and (cfg.toys.giftStar or ((tonumber(d.Eggs.RoyalJelly) or 0)<=0 and (tonumber(d.Eggs.StarJelly) or 0)<=0)) then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
+			if seen >= req.Value and (tier==5 or cfg.toys.giftStar or ((tonumber(d.Eggs.RoyalJelly) or 0)<=0 and (tonumber(d.Eggs.StarJelly) or 0)<=0)) then status(prefix .. " · Đủ loại, chờ đeo amulet") return end
 			local counts, regular, list, events = {}, {}, {}, {}
 			local verified={}
 			local cells = state.hive and state.hive:FindFirstChild("Cells")
@@ -69673,6 +69631,12 @@ do
 			g.nextCheck=os.clock()+0.8
 			return true
 		end
+		local function allowGiftPurchase(p)
+			if p.tier~=5 then return true end
+			if p.seen>=40 then status("Đủ 40 Gifted · Dừng mua Jelly") return false end
+			if cfg.toys.ssaBuyJelly~=true then status(p.prefix.." · Tắt mua Jelly cho SSA") return false end
+			return true
+		end
 		local function run(expected)
 			if not loadLot() then return end
 			if g.special and not g.confirmSpecial() then return end
@@ -69738,7 +69702,7 @@ do
 			end
 			if not useStar and p.stock<=reserve then g.lot=nil end
 			local buying=not g.lot and not useStar
-			if buying and expected then return end
+			if buying and (expected or not allowGiftPurchase(p)) then return end
 			if not useStar and not buying and (p.stock<=reserve or g.lot.reserve~=reserve) then g.lot=nil saveLot() return end
 			local pos, label
 			if buying then
@@ -69826,6 +69790,7 @@ do
 				if not cost or not (cost<=budget and cost>=unit*amount) then status("Giá lô Jelly chưa xác nhận") return end
 				local honey=localPlayer.CoreStats.Honey.Value
 				if honey<fresh.limit or honey-cost<reserve or tonumber(fee.Value)~=reserve or not cfg.toys.altgifted or state.stop then return end
+				if not allowGiftPurchase(fresh) then return end
 				g.pending = {before=fresh.stock,tier=fresh.tier,amount=amount,at=os.clock()}
 				if not saveLot() then return end
 				local result = gameApi:Event("ItemPackageEvent","Purchase",pkg)
@@ -69871,7 +69836,7 @@ do
 		end
 		g.restoreBatch=loadLot
 		function g.checkStar()
-			if not cfg.toys.altgifted or not (cfg.toys.giftStar or cfg.toys.rollSSA) or not cfg.autofarm.enabled or state.stop or state.fasttween
+			if not cfg.toys.altgifted or not cfg.toys.giftStar or not cfg.autofarm.enabled or state.stop or state.fasttween
 				or g.unconfirmed or g.busy or g.pending or os.clock()<(g.starCheck or 0) then return end
 			if not loadLot() or g.pending or g.unconfirmed or g.special then return end
 			g.starCheck=os.clock()+4
@@ -72975,13 +72940,12 @@ which bees and get all 3 targets if
 					Tooltip = "Fast SSA V2 · Giữ combo, ưu tiên Gifted trùng và Star Jelly dư. Khi có Jelly dự trữ thì roll từng viên. Bật Tự nâng Star Amulet để dùng các mục Basic, Star Treat và Star Egg.",
 				})
 				giftedFolder.AddSwitch("Tự nâng Star Amulet",nil,"toys","giftStar")
-				giftedFolder.AddSwitch("Roll SSA",function(on)
-					if not on then state.ssaPending=nil end
-					gift.starCheck=0
-				end,"toys","rollSSA")
-				giftedFolder.AddLabel("40 Gifted · Từ 20B Honey · Supreme Passive hoặc Pop Star")
+				giftedFolder.AddSwitch("Roll SSA",function()
+					gift.nextCheck=0
+				end,"toys","ssaBuyJelly",{Tooltip="Bật để mua Royal Jelly từ 20B Honey khi đang tìm đủ 40 Gifted cho SSA. Tắt vẫn dùng Jelly dư."})
+				giftedFolder.AddLabel("Roll SSA · Mua Jelly từ 20B đến đủ 40 Gifted")
 				giftedFolder.AddSlider("Quay thêm tìm Blue Pollen",nil,0,5,"toys","blueExtra")
-				gift.amuletLabel=giftedFolder.AddLabel("Ưu tiên Blue Pollen · Roll SSA tùy chọn")
+				gift.amuletLabel=giftedFolder.AddLabel("Ưu tiên Blue Pollen · Không quay lại SSA")
 				giftedFolder.AddLabel("Fast SSA V2 · Bronze 300M · Silver 800M")
 				giftedFolder.AddSwitch("Tự tìm Gifted Basic",nil,"toys","ssaBasic")
 				giftedFolder.AddSwitch("Mua và dùng Star Treat cho Event",nil,"toys","ssaTreat")
