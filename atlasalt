@@ -56549,10 +56549,32 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						return true
 					end
 					toyUse.antRetry=os.clock()+60
-					local ok=pcall(goTo,pad,"Ant Challenge")
-					if stopped() then return true end
-					if distanceTo(pad,true)>14 or state.fasttween then
-						return deferAnt(ok and "Chưa tới máy" or "Di chuyển bị ngắt")
+					for attempt=1,2 do
+						local untilAt=os.clock()+10
+						while true do
+							if stopped() then return true end
+							local trips=state.trips
+							local failure=trips.failures["point:Ant Challenge"]
+							local locked=trips.owner~=coroutine.running() and trips.alive(trips.owner)
+							if not state.fasttween and not locked and (not failure or os.clock()>=failure.retry) then break end
+							if os.clock()>=untilAt then return deferAnt("Đang bận di chuyển") end
+							task.wait(0.2)
+						end
+						if antChallenge.Busy.Value or not canStartAnt() or stopped() then return true end
+						local ok,err=pcall(goTo,pad,"Ant Challenge",attempt==2)
+						if stopped() then return true end
+						local settle=os.clock()+1.5
+						repeat
+							if not state.fasttween and distanceTo(pad,true)<=14 then break end
+							task.wait(0.15)
+							if stopped() then return true end
+						until os.clock()>=settle
+						if not state.fasttween and distanceTo(pad,true)<=14 then break end
+						if not ok and err~="return" then return deferAnt("Lỗi đến máy · "..tostring(err):sub(1,120)) end
+						if attempt==2 or cfg.vars.movement~="Tween" then
+							return deferAnt("Chưa tới máy · Còn "..math.floor(distanceTo(pad,true)).." studs")
+						end
+						antStatus("Thử lại đường đến máy Ant")
 					end
 					getHumanoid():MoveTo(pad)
 					local deadline=os.clock()+3
