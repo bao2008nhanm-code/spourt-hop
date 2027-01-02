@@ -1397,6 +1397,7 @@ do
   return (b.Type:gsub(" ?Bee$",""))
  end
  function gameApi.rollPending(pos) return pending[pos]==true end
+local rollingCell=false
 function gameApi.guardedRoll(api,remote,x,y,item,...)
   local pos=x..","..y
   local data=api:Cache()
@@ -1412,8 +1413,17 @@ function gameApi.guardedRoll(api,remote,x,y,item,...)
    local s=data.Settings
    if not s or s.RollToGifted or s.RollToLegendary or s.RollToMutation or s.RollToMythic then return nil,false end
   end
+  if rollingCell then return nil,false end
+  if item=="RoyalJelly" or item=="StarJelly" or item=="Basic" or item=="Star" or item=="StarEgg" then
+   local builder=toyUse.builder
+   if not builder or not builder.canUse or not builder.canUse(x,y) then return nil,false end
+   if pending[pos] or kind(api:Cache().Honeycomb,x,y)~=k then return nil,false end
+  end
+  if rollingCell then return nil,false end
+  rollingCell=true
   pending[pos]=true
   local ret=table.pack(pcall(remote.InvokeServer,remote,x,y,item,...))
+  rollingCell=false
   if ret[1] and ret[3] and type(ret[4])=="table" then
    local nextKind=kind(ret[4],x,y)
    if nextKind~="" and nextKind~="?" and nextKind~="Empty" then
@@ -1427,10 +1437,6 @@ function gameApi.guardedRoll(api,remote,x,y,item,...)
  end
 end
 gameApi.Event = function(api, eventName, ...)
-	if eventName=="ConstructHiveCellFromEgg" and cfg.toys.hiveBuild and toyUse.builder then
-		local x,y,item=...
-		if (item=="RoyalJelly" or item=="Basic") and not toyUse.builder.canUse(x,y) then return nil,false end
-	end
 	local remote = api.Events[eventName]
 	if not remote:IsA("RemoteEvent") then
 		local function afterRoll(...)
@@ -56656,7 +56662,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end))
 				local antRoot = getRootPart()
 				local antHumanoid = getHumanoid()
-				local height = 20 -- Ant platform; flight target is 5 studs higher
+				local height = 18 -- Ant platform; flight target is 5 studs higher
 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
 				local platform, motion, guard
 				local floorGoal,clearSince
@@ -68729,7 +68735,7 @@ do
 				end
 			end
 			if count < 15 then status("Chờ đủ ong: " .. count .. "/15") return end
-			local locked=toyUse.builder.comboLocks()
+			local locked=toyUse.builder.rollLocks()
 			if not locked then status("Chờ sơ đồ tổ") return end
 			local pick
 			for _, candidate in pairs(cells) do
@@ -68916,7 +68922,7 @@ do
 			end
 			local missing = 0
 			for kind in pairs(allowed) do if not counts[kind] then missing = missing + 1 end end
-			local locked=toyUse.builder.comboLocks()
+			local locked=toyUse.builder.rollLocks()
 			if not locked then status("Chờ sơ đồ tổ") return end
 			local pick,rank,basic
 			for _, b in ipairs(list) do
@@ -68997,8 +69003,9 @@ do
 			local function message(s)
 				if h.label then h.label.Text=s end
 			end
+			cfg.toys.keepMusic,cfg.toys.keepBaby,cfg.toys.keepBubble,cfg.toys.keepCarpenter=4,4,2,2
 			function h.minimum(kind)
-				if not cfg.toys.hiveBuild then return 0 end
+				if kind~="Music" and kind~="Baby" and kind~="Carpenter" and kind~="Bubble" then return 0 end
 				return math.clamp(math.floor(tonumber(cfg.toys["keep"..kind]) or 0),0,10)
 			end
 			local function snapshot()
@@ -69375,12 +69382,25 @@ do
 				if b.lock or not (allowed[k] or k=="Basic") or s.n[k]<=math.max(1,h.minimum(k)) then return false end
 				return not b.gift or ((s.gift[k] or 0)>1 and (h.minimum(k)==0 or s.n[k]==s.gift[k]))
 			end
+			function h.rollLocks(s)
+				s=s or snapshot()
+				if not s then return end
+				local locked=h.comboLocks(s)
+				if not locked then return end
+				for pos,b in pairs(s.slots) do
+					local min=h.minimum(b.k)
+					if min>0 and (b.gift or (s.n[b.k] or 0)<=min) then
+						locked[pos]=true
+					end
+				end
+				return locked
+			end
 			function h.canUse(x,y)
 				local s=snapshot()
 				if not s then return false end
 				local b=s.slots[x..","..y]
 				if b and b.k~="Basic" and not allowed[b.k] then return false end
-				local locked=h.comboLocks(s)
+				local locked=h.rollLocks(s)
 				if not locked or locked[x..","..y] then return false end
 				if b and b.gift and (kept[b.pos] or (s.gift[b.k] or 0)<=1) then return false end
 				return not b or h.minimum(b.k)==0 or eligible(s,b)
@@ -69402,7 +69422,7 @@ do
 				assert(readfile(file)==raw)
 			end
 			local function inspect(s)
-				local locked=h.comboLocks(s)
+				local locked=h.rollLocks(s)
 				local missing,parts=false,{}
 				for _,k in ipairs(h.kinds) do
 					local n,m=s.n[k] or 0,h.minimum(k)
@@ -69915,7 +69935,7 @@ do
 			local reserve=p.reserve or 0
 			local useStar=stars>0 and not p.action
 			if gameApi.rollPending(p.pick.pos) then halt("Chờ xác nhận ô "..p.pick.pos) return end
-			if not useStar and cfg.toys.hiveBuild and not toyUse.builder.canUse(p.pick.x,p.pick.y) then
+			if not toyUse.builder.canUse(p.pick.x,p.pick.y) then
 				halt("Hive Builder đang bảo vệ ô "..p.pick.pos) return
 			end
 			if not useStar and not expected and p.stock>reserve then
