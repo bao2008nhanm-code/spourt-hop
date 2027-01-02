@@ -44909,12 +44909,34 @@ do
 						return
 					end
 				end
-				if not bestRank or bestRank<=equippedRank then return end
+				if not bestRank or bestRank<=equippedRank then
+					setStatus((equipped or "Chưa có Star Amulet").." · "..giftedCount.." Gifted"..(nextTier and " · "..nextTier or ""))
+					return
+				end
 			end
 			if not bestRank then
 				return
 			end
 
+			if autoBlue then
+				local balance=localPlayer.CoreStats.Honey.Value
+				local target
+				for rank=equippedRank+1,bestRank do
+					local machine=workspace.Toys:FindFirstChild(tiers[rank].." Star Amulet Generator")
+					local req=machine and machine:FindFirstChild("GiftedReq")
+					local price=machine and machine:FindFirstChild("CostAmount")
+					local needed=req and tonumber(req.Value)
+					local cost=price and tonumber(price.Value)
+					if needed and needed>0 and giftedCount>=needed and cost and cost>0 then
+						if not target or cost<=balance then
+							target=rank
+							generator=machine
+						end
+					end
+				end
+				if not target then setStatus("Chưa đọc được yêu cầu hoặc giá Star Amulet") return end
+				bestRank=target
+			end
 			local tierName = tiers[bestRank]
 			local amuletTitle = tierName .. " Star Amulet"
 			local wantedPassives = {}
@@ -45039,6 +45061,7 @@ do
 
 				if autoBlue and (not cfg.toys.altgifted or not cfg.toys.giftStar or state.stop or rewardsPopUp.Visible or localPlayer.CoreStats.Honey.Value<cost) then return end
 				if autoBlue and mode=="upgrade" then
+					if state.bluePending or distanceTo(generator.Platform.Position,true)>10 then return end
 					state.bluePending=amuletTitle
 					state.bluePendingAt=os.clock()
 					state.blueBefore=localPlayer.CoreStats.Honey.Value
@@ -70049,16 +70072,21 @@ do
 			for _,name in ipairs({"Star Amulet","Moon Amulet","Royal Jelly","Gifted Basic","Mutations"}) do
 				if threads:Get("Auto "..name) then return end
 			end
+			local refreshed=false
+			if state.bluePending or g.discovery or os.clock()>=(g.refreshStarAt or 0) then
+				g.refreshStarAt=os.clock()+15
+				local ok,result=pcall(gameApi.CacheUpdate,gameApi)
+				refreshed=ok and result~=false
+			end
 			local d=gameApi:Cache()
 			if not d or not d.Amulets or not d.Eggs then return end
 			if state.bluePending then
-				pcall(gameApi.CacheUpdate,gameApi)
-				d=gameApi:Cache()
 				if not d or not d.Amulets then return end
 				local current=d.Amulets.Star
 				if current and current.Type==state.bluePending then
 					state.bluePending=nil
-				elseif os.clock()-(state.bluePendingAt or 0)>20 and localPlayer.CoreStats.Honey.Value==state.blueBefore
+				elseif os.clock()-(state.bluePendingAt or 0)>20 and refreshed and state.blueBefore and localPlayer.CoreStats.Honey.Value>=state.blueBefore
+					and not localPlayer.PlayerGui.ScreenGui.QuestionBox.Visible
 					and not localPlayer.PlayerGui.ScreenGui.RewardsPopUp.Visible then
 					state.bluePending=nil
 				end
