@@ -1,0 +1,45 @@
+--- a/atlasalt
++++ b/atlasalt
+@@ -69791,21 +69791,23 @@
+ 				local sample=kind..":"..tostring(gift)..":"..left
+ 				local stable=now-g.syncAt>=30 and g.syncSample==sample
+ 				g.syncSample=sample
+-				if left==before and r.rejected and stable and kind==r.kind and gift==r.gifted then
++				if left>=before and r.rejected and stable and kind==r.kind and gift==r.gifted then
+ 					g.unconfirmed=nil
+ 					g.lastRoll=nil
+ 					g.syncRoll=nil
+ 					saveLot()
+ 					halt("Lượt bị từ chối · Kiểm tra lại ô "..r.pos) return
+ 				end
+-				if left~=before-1 or not verifyRoll(d.Honeycomb,left,stable) then
++				local changed=kind~=r.kind or gift~=r.gifted
++				local credited=left>=before and stable and not r.rejected and (changed or r.accepted==true)
++				if (left~=before-1 and not credited) or not verifyRoll(d.Honeycomb,left,stable) then
+ 					halt("Chờ "..key.." · Ô "..r.pos.." · "..before.." → "..left) return
+ 				end
+ 				g.syncRoll=nil
+ 				g.unconfirmed=nil
+ 				if r.star then saveLot() return true end
+ 				if not g.lot then saveLot() return true end
+-				if debit(before,left) then return true end
++				if debit(credited and left+1 or before,left) then return true end
+ 			end
+ 			if g.pending then
+ 				pcall(gameApi.CacheUpdate, gameApi)
+@@ -69912,6 +69914,7 @@
+ 				if not saveLot() then return end
+ 				local left,success,hive,discovered,uses=gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"StarJelly",1,false)
+ 				if success==false and g.lastRoll then g.lastRoll.rejected=true saveLot() end
++				if success==true and type(hive)=="table" and g.lastRoll and type(left)=="number" and left>=stars then g.lastRoll.accepted=true saveLot() end
+ 				if not success or type(hive)~="table" or left~=stars-1 or not verifyRoll(hive,left,true) then
+ 					halt("Chờ xác nhận Star Jelly · Ô "..b.pos)
+ 					return true
+@@ -69969,6 +69972,7 @@
+ 			if not saveLot() then return end
+ 			local left, success, hive, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
+ 			if success==false and g.lastRoll then g.lastRoll.rejected=true saveLot() end
++			if success==true and type(hive)=="table" and g.lastRoll and type(left)=="number" and left>=fresh.stock then g.lastRoll.accepted=true saveLot() end
+ 			if not success or type(hive) ~= "table" or type(left) ~= "number" or left < 0 or left % 1 ~= 0 or left >= fresh.stock then
+ 				halt("Chưa xác nhận số Jelly đã dùng · Kiểm tra tổ và kho")
+ 				return true
