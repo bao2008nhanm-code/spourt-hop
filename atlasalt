@@ -60052,33 +60052,50 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 						end
 					else
-						-- Viet69: lấy lại tổ hiện tại (tránh tổ cũ sau rejoin/đổi slot), bấm qua API rồi bấm E dự phòng
 						local hc = localPlayer:FindFirstChild("Honeycomb")
-						if hc and hc.Value then
-							state.hive = hc.Value
-						end
+						if hc and hc.Value then state.hive = hc.Value end
 						local platform = state.hive and state.hive:FindFirstChild("Platform")
-						if platform and platform:IsA("ObjectValue") and platform.Value then
-							pcall(secureCall, gameApi.Hives, localPlayer, platform.Value)
+						if platform and platform:IsA("ObjectValue") then platform = platform.Value end
+						local function ready()
+							local label = button()
+							if state.stop or stats.Pollen.Value < pollen or distanceTo(localPlayer.SpawnPos.Value.Position,true)>9 then return false end
+							if type(label) ~= "string" then return false end
+							local name = label:lower():match("^%s*(.-)%s*$")
+							return name == "make honey" or name == "làm mật ong" or name == "tạo mật ong" or name == "làm mật" or name == "tạo mật"
 						end
-						local now = os.clock()
-
-						while not (running() or not (os.clock() - now < 2)) do
-							RunService.Heartbeat:Wait()
-						end
-
-						if not running() then
-							input:pressActivateButton(true)
-							now = os.clock()
-							while not (running() or not (os.clock() - now < 2)) do
+						local function started()
+							local deadline = os.clock()+4
+							repeat
+								if running() then return true end
+								if state.stop then return false end
 								RunService.Heartbeat:Wait()
-							end
+							until os.clock() >= deadline
+							return running()
 						end
-
-						if not running() then
+						local active = running()
+						if not active and platform and ready() then
+							local sent = pcall(secureCall, gameApi.Hives, localPlayer, platform)
+							if sent then active = started() end
+						end
+						if not active and ready() then
+							local ui = gameGui.ActivateButton
+							local tap = ui:IsA("GuiButton") and ui or ui:FindFirstChildWhichIsA("GuiButton",true)
+							local clicked = false
+							if tap and tap.Visible and ui.Visible and (state.convertFails or 0)%2 == 0 then
+								clicked = pcall(function() input:pressButton(tap,nil,nil,true) end)
+							end
+							if not clicked and ready() then input:pressActivateButton(true) end
+							active = started()
+						end
+						if not active then
+							if state.stop then return end
+							if running() then state.convertFails=0 return end
 							state.convertFails = (state.convertFails or 0) + 1
-							logger.warn("Failed to press convert button (" .. state.convertFails .. "/3)")
-							logger.warn("Debug:", input:pressActivateButton())
+							logger.warn("Chưa xác nhận chuyển mật (" .. state.convertFails .. "/3) · " .. tostring(activateResult))
+							if state.convertFails < 3 then
+								getHumanoid():MoveTo(localPlayer.SpawnPos.Value.Position + Vector3.new(0,0,5))
+								task.wait(0.6)
+							end
 							if state.convertFails >= 3 then
 								pauseConvert()
 								return
@@ -69799,6 +69816,26 @@ do
 					halt("Lượt bị từ chối · Kiểm tra lại ô "..r.pos) return
 				end
 				local changed=kind~=r.kind or gift~=r.gifted
+				-- A gain can mask consumption. Reconcile from the live hive, never replay the saved request.
+				if r.star and left>before and kind~="" and kind~="Empty" then
+					if g.starGainRoll~=r or g.starGainSample~=sample or not stable then
+						g.starGainRoll,g.starGainSample,g.starGainAt=r,sample,now
+					end
+					if stable and now-g.starGainAt>=3 then
+						if gift then
+							if not verifyRoll(d.Honeycomb,left,true) then halt("Kiểm tra lại ong · Ô "..r.pos) return end
+						else
+							-- No gifted result to credit. Discard the obsolete baseline only.
+							g.lastRoll=nil
+						end
+						g.unconfirmed,g.syncRoll,g.syncSample=nil,nil,nil
+						g.starGainRoll,g.starGainSample,g.starGainAt=nil,nil,nil
+						inventory.time["Star Jelly"]=nil
+						if not saveLot() then return end
+						status("Đã đồng bộ Star Jelly · Ô "..r.pos.." · "..before.." → "..left)
+						return true
+					end
+				end
 				local credited=left>=before and stable and not r.rejected and (changed or r.accepted==true)
 				if (left~=before-1 and not credited) or not verifyRoll(d.Honeycomb,left,stable) then
 					halt("Chờ "..key.." · Ô "..r.pos.." · "..before.." → "..left) return
