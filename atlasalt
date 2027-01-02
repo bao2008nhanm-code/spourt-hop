@@ -68912,7 +68912,7 @@ do
 			end
 			local action
 			local r,j=g.reserve()
-			if cfg.toys.giftStar and seen<req.Value then
+			if cfg.toys.giftStar and seen<req.Value and not (pick and missing>0 and (tonumber(d.Eggs.StarJelly) or 0)>0) then
 				local eggs=d.Eggs
 				local egg=(tonumber(eggs.Star) or 0)>0 and "Star" or "StarEgg"
 				local myths=0
@@ -69438,7 +69438,7 @@ do
 				if not s or not s.stock then message("Chờ đồng bộ tổ") return end
 				local missing,b=inspect(s)
 				if lot.pending then
-					if s.stock<lot.base+lot.pending then message("Chờ xác nhận mua Jelly") return end
+					if s.stock<lot.base+lot.pending then message("Chờ xác nhận mua Jelly · Kho "..s.stock.."/"..(lot.base+lot.pending)) return end
 					lot.left,lot.pending=lot.pending,nil
 					save()
 				end
@@ -69501,13 +69501,28 @@ do
 					lot={base=s.stock,pending=amount,left=0,wait=true,build100=true,threshold=honey.Value}
 					save()
 					if gameApi:Event("ItemPackageEvent","Purchase",pkg)==false then lot={left=0} save() return end
-					message("Chờ mua "..amount.." Jelly")
+					inventory.time["Royal Jelly"]=nil
+				pcall(gameApi.CacheUpdate,gameApi)
+				message("Chờ mua "..amount.." Jelly")
 					return true
+				end
+				if gameApi.rollPending(b.pos) or not h.canUse(b.x,b.y) then
+					message("Chờ kiểm tra ô "..b.pos.." · Còn "..lot.left.." Jelly")
+					return
 				end
 				lot.cell,lot.previous=b.pos,fresh.gift
 				lot.rolling=s.stock
 				save()
 				local left,ok,hive,found,uses=gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
+				if ok==false and not gameApi.rollPending(b.pos) then
+					-- Explicit rejection only. Keep the purchased lot and reselect on a fresh snapshot.
+					lot.rolling,lot.cell,lot.previous=nil,nil,nil
+					save()
+					h.nextCheck=os.clock()+5
+					message("Lượt bị từ chối · Kiểm tra lại ô "..b.pos.." sau 5s")
+					pcall(gameApi.CacheUpdate,gameApi)
+					return
+				end
 				if not ok or type(hive)~="table" or type(left)~="number" or left<0 or left>=s.stock then return end
 				local column=hive["x"..b.x]
 				local result=column and column["y"..b.y]
@@ -69805,6 +69820,20 @@ do
 					g.syncSample=nil
 					halt("Chờ đồng bộ ong · Ô "..r.pos) return
 				end
+				if r.star and left>=before and kind~="" and kind~="Empty" then
+					-- The refreshed hive matches the live cell and no request is in flight.
+					-- Do not replay or charge the ambiguous attempt.
+					if gift and (kind~=r.kind or not r.gifted) then
+						if not verifyRoll(d.Honeycomb,left,true) then return end
+					end
+					inventory.time["Star Jelly"]=nil
+					g.unconfirmed,g.lastRoll,g.syncRoll,g.syncSample=nil,nil,nil,nil
+					g.starGainRoll,g.starGainSample,g.starGainAt=nil,nil,nil
+					if not saveLot() then return end
+					g.nextCheck=os.clock()+0.6
+					status("Ưu tiên Star Jelly · Kiểm tra lại tổ")
+					return true
+				end
 				local sample=kind..":"..tostring(gift)..":"..left
 				local stable=now-g.syncAt>=30 and g.syncSample==sample
 				g.syncSample=sample
@@ -69816,26 +69845,6 @@ do
 					halt("Lượt bị từ chối · Kiểm tra lại ô "..r.pos) return
 				end
 				local changed=kind~=r.kind or gift~=r.gifted
-				-- A gain can mask consumption. Reconcile from the live hive, never replay the saved request.
-				if r.star and left>before and kind~="" and kind~="Empty" then
-					if g.starGainRoll~=r or g.starGainSample~=sample or not stable then
-						g.starGainRoll,g.starGainSample,g.starGainAt=r,sample,now
-					end
-					if stable and now-g.starGainAt>=3 then
-						if gift then
-							if not verifyRoll(d.Honeycomb,left,true) then halt("Kiểm tra lại ong · Ô "..r.pos) return end
-						else
-							-- No gifted result to credit. Discard the obsolete baseline only.
-							g.lastRoll=nil
-						end
-						g.unconfirmed,g.syncRoll,g.syncSample=nil,nil,nil
-						g.starGainRoll,g.starGainSample,g.starGainAt=nil,nil,nil
-						inventory.time["Star Jelly"]=nil
-						if not saveLot() then return end
-						status("Đã đồng bộ Star Jelly · Ô "..r.pos.." · "..before.." → "..left)
-						return true
-					end
-				end
 				local credited=left>=before and stable and not r.rejected and (changed or r.accepted==true)
 				if (left~=before-1 and not credited) or not verifyRoll(d.Honeycomb,left,stable) then
 					halt("Chờ "..key.." · Ô "..r.pos.." · "..before.." → "..left) return
@@ -69855,7 +69864,7 @@ do
 					g.pending=nil
 					if not saveLot() then return end
 				elseif os.clock() - g.pending.at > 20 then
-					halt("Chờ xác nhận mua Jelly · Không mua lặp")
+					halt("Chờ xác nhận mua Jelly · Kho "..tostring(current).."/"..(g.pending.before+g.pending.amount).." · Không mua lặp")
 					return
 				else
 					status("Đang xác nhận mua Jelly")
@@ -69867,7 +69876,7 @@ do
 			if not p or (expected and p.stock~=expected) then return end
 			if state.bluePending and cfg.toys.giftStar then return end
 			if toyUse.builder.active() then status("Chờ Hive Build dùng xong lô Jelly") return end
-			if not p.action and (tonumber(p.data.Eggs.StarJelly) or 0)<=(p.starReserve or 0) then
+			if not p.action and (tonumber(p.data.Eggs.StarJelly) or 0)<=0 then
 				local t=p.data.Settings
 				if not t or t.RollToLegendary or t.RollToMutation or t.RollToMythic then halt("Chờ tắt bộ lọc Jelly khác") return end
 			end
@@ -69881,7 +69890,7 @@ do
 				return
 			end
 			local reserve=p.reserve or 0
-			local useStar=stars>(p.starReserve or 0) and not p.action
+			local useStar=stars>0 and not p.action
 			if gameApi.rollPending(p.pick.pos) then halt("Chờ xác nhận ô "..p.pick.pos) return end
 			if not useStar and cfg.toys.hiveBuild and not toyUse.builder.canUse(p.pick.x,p.pick.y) then
 				halt("Hive Builder đang bảo vệ ô "..p.pick.pos) return
@@ -69953,7 +69962,7 @@ do
 				if success==false and g.lastRoll then g.lastRoll.rejected=true saveLot() end
 				if success==true and type(hive)=="table" and g.lastRoll and type(left)=="number" and left>=stars then g.lastRoll.accepted=true saveLot() end
 				if not success or type(hive)~="table" or left~=stars-1 or not verifyRoll(hive,left,true) then
-					halt("Chờ xác nhận Star Jelly · Ô "..b.pos)
+					g.nextCheck=0 status("Kiểm tra Star Jelly · Ô "..b.pos)
 					return true
 				end
 				g.unconfirmed=nil
@@ -69990,6 +69999,7 @@ do
 				local result = gameApi:Event("ItemPackageEvent","Purchase",pkg)
 				if result == false then g.pending=nil saveLot() halt("Shop từ chối mua Jelly") return end
 				inventory.time["Royal Jelly"] = nil
+				pcall(gameApi.CacheUpdate,gameApi)
 				status("Chờ xác nhận " .. amount .. " Royal Jelly")
 				return true
 			end
