@@ -1,0 +1,7 @@
+--- a/atlasalt
++++ b/atlasalt
+@@ -56636,3 +56636,3 @@
+-				local height = 12 - 5 -- platform is 5 studs below the flight target
++				local height = 20 -- Ant platform; flight target is 5 studs higher
+ 				local center = Vector3.new(field.Position.X, antRoot.Position.Y + height, field.Position.Z)
+ 				local platform, motion, guard
