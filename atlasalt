@@ -69763,18 +69763,49 @@ do
 				w.refreshed=ok and result~=false and os.clock()-w.at>=5
 			end
 			if g.unconfirmed then
-				pcall(gameApi.CacheUpdate,gameApi)
-				local updated=gameApi:Cache()
-				local star=g.lastRoll and g.lastRoll.star
-				local remaining=updated and updated.Eggs and tonumber(updated.Eggs[star and "StarJelly" or "RoyalJelly"] or 0)
-				if not remaining or remaining<0 or remaining>=g.unconfirmed or not updated.Honeycomb or not verifyRoll(updated.Honeycomb,remaining) then
-					halt("Đang chờ đồng bộ Jelly · Không roll lại")
-					return
-				end
+				local r=g.lastRoll
+				if not r or not r.pos or not r.before then halt("Thiếu dữ liệu lượt Jelly · Không gửi lại") return end
+				local now=os.clock()
+				if g.syncRoll~=r then g.syncRoll=r g.syncAt=now g.syncSample=nil end
+				local ok,result=pcall(gameApi.CacheUpdate,gameApi)
+				local d=ok and result~=false and gameApi:Cache()
+				local key=r.star and "StarJelly" or "RoyalJelly"
+				local left=d and d.Eggs and tonumber(d.Eggs[key])
+				local col=d and d.Honeycomb and d.Honeycomb["x"..r.x]
+				local b=col and col["y"..r.y]
+				local cells=state.hive and state.hive:FindFirstChild("Cells")
+				local cell=cells and cells:FindFirstChild("C"..r.pos)
+				local typ=cell and cell:FindFirstChild("CellType")
 				local before=g.unconfirmed
+				if not left or left<0 or left%1~=0 or not typ or not b or type(b.Type)~="string" or type(b.Traits)~="table" or gameApi.rollPending(r.pos) then
+					g.syncSample=nil
+					halt("Chờ dữ liệu "..key.." · Ô "..r.pos) return
+				end
+				local kind=b.Type:gsub(" ?Bee$","")
+				local gift=b.Gifted==true
+				for _,v in pairs(b.Traits) do if v=="Gifted" then gift=true end end
+				if typ.Value~=kind.."Bee" or gift~=(cell:FindFirstChild("GiftedCell")~=nil) then
+					g.syncSample=nil
+					halt("Chờ đồng bộ ong · Ô "..r.pos) return
+				end
+				local sample=kind..":"..tostring(gift)..":"..left
+				local stable=now-g.syncAt>=30 and g.syncSample==sample
+				g.syncSample=sample
+				if left==before and r.rejected and stable and kind==r.kind and gift==r.gifted then
+					g.unconfirmed=nil
+					g.lastRoll=nil
+					g.syncRoll=nil
+					saveLot()
+					halt("Lượt bị từ chối · Kiểm tra lại ô "..r.pos) return
+				end
+				if left~=before-1 or not verifyRoll(d.Honeycomb,left,stable) then
+					halt("Chờ "..key.." · Ô "..r.pos.." · "..before.." → "..left) return
+				end
+				g.syncRoll=nil
 				g.unconfirmed=nil
-				if star then saveLot() return true end
-				if debit(before,remaining) then return true end
+				if r.star then saveLot() return true end
+				if not g.lot then saveLot() return true end
+				if debit(before,left) then return true end
 			end
 			if g.pending then
 				pcall(gameApi.CacheUpdate, gameApi)
@@ -69812,6 +69843,10 @@ do
 			end
 			local reserve=p.reserve or 0
 			local useStar=stars>(p.starReserve or 0) and not p.action
+			if gameApi.rollPending(p.pick.pos) then halt("Chờ xác nhận ô "..p.pick.pos) return end
+			if not useStar and cfg.toys.hiveBuild and not toyUse.builder.canUse(p.pick.x,p.pick.y) then
+				halt("Hive Builder đang bảo vệ ô "..p.pick.pos) return
+			end
 			if not useStar and not expected and p.stock>reserve then
 				g.lot=nil
 				g.lot={amount=p.stock-reserve,used=0,reserve=reserve}
@@ -69876,6 +69911,7 @@ do
 				g.unconfirmed=stars
 				if not saveLot() then return end
 				local left,success,hive,discovered,uses=gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"StarJelly",1,false)
+				if success==false and g.lastRoll then g.lastRoll.rejected=true saveLot() end
 				if not success or type(hive)~="table" or left~=stars-1 or not verifyRoll(hive,left,true) then
 					halt("Chờ xác nhận Star Jelly · Ô "..b.pos)
 					return true
@@ -69932,6 +69968,7 @@ do
 			g.unconfirmed=fresh.stock
 			if not saveLot() then return end
 			local left, success, hive, discovered, uses = gameApi:Event("ConstructHiveCellFromEgg",b.x,b.y,"RoyalJelly",1,false)
+			if success==false and g.lastRoll then g.lastRoll.rejected=true saveLot() end
 			if not success or type(hive) ~= "table" or type(left) ~= "number" or left < 0 or left % 1 ~= 0 or left >= fresh.stock then
 				halt("Chưa xác nhận số Jelly đã dùng · Kiểm tra tổ và kho")
 				return true
